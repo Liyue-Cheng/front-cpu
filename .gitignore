@@ -1,0 +1,15 @@
+node_modules/
+dist/
+dist-playground/
+*.log
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.env
+.env.local
+coverage/
+.nyc_output/
+
