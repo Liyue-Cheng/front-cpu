@@ -1,5 +1,5 @@
 /**
- * CPU Pipeline - 前端指令执行系统
+ * FrontCPU - 前端指令执行系统
  *
  * 解耦版：通过依赖注入实现零耦合架构
  */
@@ -31,7 +31,16 @@ export type {
   MultiRequestConfig,
   OptimisticSnapshot,
   OptimisticConfig,
+  SchedulingStrategy,
 } from './isa/types'
+
+// 调度策略
+export type { ResourceStrategyConfig, StrategyContext } from './scheduling'
+export {
+  registerResourceStrategy,
+  registerResourceStrategies,
+  setDefaultSchedulingStrategy,
+} from './scheduling'
 
 // 依赖注入
 export { setHttpClient } from './utils/request'
@@ -46,5 +55,13 @@ export type {
   RequestConfig as IRequestConfig,
 } from './interfaces'
 
-// 日志系统
-export * from './logging'
+// 指令取消工具
+export {
+  cancelInstruction,
+  isInstructionCancelled,
+  getCancellationInfo,
+  cancelInstructions,
+} from './utils/InstructionCancellation'
+
+// 可取消工具
+export { makeAbortable, cancellableDelay } from './utils/abortable'

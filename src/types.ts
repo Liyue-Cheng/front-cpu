@@ -27,6 +27,7 @@ export const InstructionStatus = {
   RESPONDED: 'responded', // 已收到响应
   COMMITTED: 'committed', // 已提交完成
   FAILED: 'failed', // 执行失败
+  CANCELLED: 'cancelled', // 被取消/丢弃（可能在任何阶段）
 } as const
 
 export type InstructionStatus = (typeof InstructionStatus)[keyof typeof InstructionStatus]
@@ -104,4 +105,14 @@ export interface QueuedInstruction<TPayload = any> {
   optimisticSnapshot?: any
   /** WB阶段执行详情 */
   writeBackExecution?: WriteBackExecution
+  /** 是否已取消（用于 switchMap 策略） */
+  cancelled?: boolean
+  /** 取消原因 */
+  cancelReason?: string
+  /** 取消发生的阶段 */
+  cancelledAt?: 'SCH' | 'EX' | 'RES'
+  /** 用于取消网络请求 */
+  abortController?: AbortController
+  /** 指令标签 */
+  tags?: string[]
 }

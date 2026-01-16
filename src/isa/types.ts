@@ -7,37 +7,71 @@
  * 3. 乐观更新
  */
 
-import type { InstructionContext } from '../types'
+import type { InstructionContext } from "../types";
+
+/**
+ * 资源调度策略
+ */
+export type SchedulingStrategy = "out-of-order" | "serial" | "latest" | "read-write";
+
+/**
+ * 资源访问模式
+ */
+export type ResourceAccessMode = "read" | "write";
+
+/**
+ * 资源访问描述
+ */
+export interface ResourceAccess {
+  /** 资源ID */
+  id: string;
+  /** 访问模式，默认 write */
+  mode?: ResourceAccessMode;
+}
+
+/**
+ * 资源标识提取函数
+ * - 兼容旧格式：string[]
+ * - 新格式：{ id, mode }[]
+ */
+export type ResourceIdentifier<TPayload = any> = (
+  payload: TPayload
+) => Array<string | ResourceAccess>;
 
 /**
  * 指令元数据
  */
 export interface InstructionMeta {
   /** 指令描述 */
-  description: string
+  description: string;
   /** 指令分类 */
-  category: 'debug' | 'task' | 'schedule' | 'system'
+  category: "debug" | "task" | "schedule" | "system" | "area";
   /** 资源标识符提取函数 */
-  resourceIdentifier: (payload: any) => string[]
+  resourceIdentifier: ResourceIdentifier;
   /** 优先级 (0-10) */
-  priority: number
+  priority: number;
   /** 超时时间 (ms) */
-  timeout?: number
+  timeout?: number;
+  /**
+   * 指令级别的调度策略（可选）
+   * 如果指定，会覆盖资源级别和全局默认策略
+   */
+  schedulingStrategy?: SchedulingStrategy;
 }
 
 /**
  * HTTP 请求方法
  */
-export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 /**
  * 单个 HTTP 请求配置
  */
 export interface RequestConfig<TPayload = any> {
-  method: HttpMethod
-  url: string | ((payload: TPayload) => string)
-  body?: (payload: TPayload) => any
-  headers?: Record<string, string>
+  method: HttpMethod;
+  url: string | ((payload: TPayload) => string);
+  body?: (payload: TPayload) => any;
+  headers?: Record<string, string>;
 }
 
 /**
@@ -45,18 +79,18 @@ export interface RequestConfig<TPayload = any> {
  */
 export interface MultiRequestConfig<TPayload = any> {
   /** 请求列表 */
-  requests: Array<RequestConfig<TPayload>>
+  requests: Array<RequestConfig<TPayload>>;
   /** 执行模式：parallel（并发）或 sequential（串行） */
-  mode: 'parallel' | 'sequential'
+  mode: "parallel" | "sequential";
   /** 合并多个请求的结果（可选） */
-  combineResults?: (results: any[]) => any
+  combineResults?: (results: any[]) => any;
 }
 
 /**
  * 乐观更新快照
  */
 export interface OptimisticSnapshot {
-  [key: string]: any
+  [key: string]: any;
 }
 
 /**
@@ -64,11 +98,11 @@ export interface OptimisticSnapshot {
  */
 export interface OptimisticConfig<TPayload = any> {
   /** 是否启用乐观更新 */
-  enabled: boolean
+  enabled: boolean;
   /** 应用乐观更新，返回快照用于回滚 */
-  apply: (payload: TPayload, context: InstructionContext) => OptimisticSnapshot
+  apply: (payload: TPayload, context: InstructionContext) => OptimisticSnapshot;
   /** 回滚乐观更新 */
-  rollback: (snapshot: OptimisticSnapshot) => void
+  rollback: (snapshot: OptimisticSnapshot) => void;
 }
 
 /**
@@ -80,7 +114,7 @@ export interface OptimisticConfig<TPayload = any> {
  */
 export interface InstructionDefinition<TPayload = any, TResult = any> {
   /** 指令元数据 */
-  meta: InstructionMeta
+  meta: InstructionMeta;
 
   // ==================== 声明式配置（推荐，80% 场景） ====================
 
@@ -91,19 +125,22 @@ export interface InstructionDefinition<TPayload = any, TResult = any> {
    *
    * 与 `execute` 互斥，优先使用 `request`
    */
-  request?: RequestConfig<TPayload> | MultiRequestConfig<TPayload>
+  request?: RequestConfig<TPayload> | MultiRequestConfig<TPayload>;
 
   /**
    * 乐观更新配置（可选）
    */
-  optimistic?: OptimisticConfig<TPayload>
+  optimistic?: OptimisticConfig<TPayload>;
 
   // ==================== 自定义执行（灵活，20% 场景） ====================
 
   /**
    * 前置验证（可选）
    */
-  validate?: (payload: TPayload, context: InstructionContext) => Promise<boolean>
+  validate?: (
+    payload: TPayload,
+    context: InstructionContext
+  ) => Promise<boolean>;
 
   /**
    * 自定义执行逻辑（与 `request` 互斥）
@@ -113,7 +150,10 @@ export interface InstructionDefinition<TPayload = any, TResult = any> {
    * - 需要在请求间传递数据
    * - 需要与旧系统集成
    */
-  execute?: (payload: TPayload, context: InstructionContext) => Promise<TResult>
+  execute?: (
+    payload: TPayload,
+    context: InstructionContext
+  ) => Promise<TResult>;
 
   /**
    * 提交结果（写回阶段调用）
@@ -129,10 +169,10 @@ export interface InstructionDefinition<TPayload = any, TResult = any> {
     payload: TPayload,
     context: InstructionContext,
     optimisticSnapshot?: any
-  ) => Promise<void>
+  ) => Promise<void>;
 }
 
 /**
  * ISA 定义类型
  */
-export type ISADefinition = Record<string, InstructionDefinition>
+export type ISADefinition = Record<string, InstructionDefinition>;

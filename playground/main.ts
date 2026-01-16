@@ -1,12 +1,12 @@
 /**
- * CPU Pipeline Playground
- * 
+ * FrontCPU Playground
+ *
  * 交互式测试和演示环境
  */
 
-import { createApp } from 'vue'
-import App from './App.vue'
-import './style.css'
+import { createApp } from "vue";
+import App from "./App.vue";
+import "./style.css";
 
-createApp(App).mount('#app')
+createApp(App).mount("#app");
 

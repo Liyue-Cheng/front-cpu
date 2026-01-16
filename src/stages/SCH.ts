@@ -5,11 +5,17 @@
 import type { QueuedInstruction } from '../types'
 import { InstructionStatus } from '../types'
 import { getISA } from '../isa'
+import type { ResourceAccessMode, SchedulingStrategy } from '../isa/types'
+import { resourceStrategyRegistry } from '../scheduling/ResourceStrategyRegistry'
+import { cancelInstruction } from '../utils/InstructionCancellation'
 
 export class SchedulerStage {
   private pendingQueue: QueuedInstruction[] = []
   private activeInstructions: Map<string, QueuedInstruction> = new Map()
-  private activeResources: Set<string> = new Set()
+  // 资源 -> 调度策略映射
+  private resourceStrategies: Map<string, SchedulingStrategy> = new Map()
+  // 资源 -> 读写锁状态
+  private resourceLocks: Map<string, ResourceLockState> = new Map()
   private maxConcurrency: number
 
   constructor(maxConcurrency: number = 10) {
@@ -55,12 +61,30 @@ export class SchedulerStage {
       return false
     }
 
-    // 检查资源冲突
+    // 检查资源冲突（根据调度策略）
     if (this.hasResourceConflict(instruction)) {
       return false
     }
 
     return true
+  }
+
+  /**
+   * 获取指令的调度策略
+   */
+  private getInstructionStrategy(instruction: QueuedInstruction): SchedulingStrategy {
+    const ISA = getISA()
+    const isa = ISA[instruction.type]
+    const instructionStrategy = isa?.meta.schedulingStrategy
+    const resourceAccesses = this.getResourceAccesses(instruction)
+    
+    // 如果有多个资源，使用第一个资源的策略
+    const primaryResourceId = resourceAccesses[0]?.id
+    if (!primaryResourceId) {
+      return 'serial' // 默认
+    }
+
+    return resourceStrategyRegistry.getStrategy(primaryResourceId, instructionStrategy)
   }
 
   /**
@@ -80,22 +104,62 @@ export class SchedulerStage {
     // 加入active列表
     this.activeInstructions.set(instruction.id, instruction)
 
-    // 占用资源
-    const resourceIds = this.getResourceIds(instruction)
-    for (const resourceId of resourceIds) {
-      this.activeResources.add(resourceId)
+    // 记录资源的活跃指令
+    const resourceAccesses = this.getResourceAccesses(instruction)
+    const strategy = this.getInstructionStrategy(instruction)
+    
+    for (const resourceAccess of resourceAccesses) {
+      // 记录策略
+      this.resourceStrategies.set(resourceAccess.id, strategy)
+      
+      // 记录读写锁
+      const lockState = this.getOrCreateResourceLock(resourceAccess.id)
+      if (resourceAccess.mode === 'read') {
+        lockState.readers.add(instruction.id)
+      } else {
+        lockState.writers.add(instruction.id)
+      }
     }
   }
 
   /**
-   * 检测资源冲突
+   * 检测资源冲突（根据调度策略）
    */
   private hasResourceConflict(instruction: QueuedInstruction): boolean {
-    const resourceIds = this.getResourceIds(instruction)
+    const resourceAccesses = this.getResourceAccesses(instruction)
+    const strategy = this.getInstructionStrategy(instruction)
 
-    for (const resourceId of resourceIds) {
-      if (this.activeResources.has(resourceId)) {
+    for (const resourceAccess of resourceAccesses) {
+      const lockState = this.resourceLocks.get(resourceAccess.id)
+      const hasActive =
+        !!lockState && (lockState.readers.size > 0 || lockState.writers.size > 0)
+
+      // out-of-order: 允许并发，不冲突
+      if (strategy === 'out-of-order') {
+        continue
+      }
+
+      // latest: 不冲突，但会取消旧指令（保留最新）
+      if (strategy === 'latest' && hasActive) {
+        this.cancelOldInstructions(resourceAccess.id, instruction.id)
+      }
+
+      // serial: 如果有活跃指令，则冲突（串行执行）
+      if (strategy === 'serial' && hasActive) {
         return true
+      }
+
+      // read-write: 读共享、写互斥
+      if (strategy === 'read-write' && lockState) {
+        if (resourceAccess.mode === 'read') {
+          if (lockState.writers.size > 0) {
+            return true
+          }
+        } else {
+          if (lockState.writers.size > 0 || lockState.readers.size > 0) {
+            return true
+          }
+        }
       }
     }
 
@@ -103,16 +167,79 @@ export class SchedulerStage {
   }
 
   /**
-   * 从payload中提取资源ID
+   * 取消旧指令（latest 策略）
    */
-  private getResourceIds(instruction: QueuedInstruction): string[] {
+  private cancelOldInstructions(resourceId: string, newInstructionId: string): void {
+    const lockState = this.resourceLocks.get(resourceId)
+    if (!lockState) return
+
+    const activeInstructionIds = new Set<string>([
+      ...lockState.readers,
+      ...lockState.writers,
+    ])
+    
+    for (const oldInstructionId of activeInstructionIds) {
+      const oldInstruction = this.activeInstructions.get(oldInstructionId)
+      if (oldInstruction && oldInstructionId !== newInstructionId) {
+        // 使用统一的取消机制
+        cancelInstruction(
+          oldInstruction,
+          `Cancelled by latest strategy: new instruction ${newInstructionId}`,
+          'SCH'
+        )
+      }
+    }
+  }
+
+  /**
+   * 从payload中提取资源访问列表（读/写）
+   */
+  private getResourceAccesses(instruction: QueuedInstruction): NormalizedResourceAccess[] {
     const ISA = getISA()
     const isa = ISA[instruction.type]
     if (!isa) {
       return []
     }
 
-    return isa.meta.resourceIdentifier(instruction.payload)
+    const rawAccesses = isa.meta.resourceIdentifier(instruction.payload)
+    const merged = new Map<string, ResourceAccessMode>()
+
+    for (const rawAccess of rawAccesses) {
+      const normalized =
+        typeof rawAccess === 'string'
+          ? { id: rawAccess, mode: 'write' as ResourceAccessMode }
+          : {
+              id: rawAccess.id,
+              mode: (rawAccess.mode ?? 'write') as ResourceAccessMode,
+            }
+
+      const existing = merged.get(normalized.id)
+      if (!existing) {
+        merged.set(normalized.id, normalized.mode)
+        continue
+      }
+
+      if (existing === 'read' && normalized.mode === 'write') {
+        merged.set(normalized.id, 'write')
+      }
+    }
+
+    return Array.from(merged, ([id, mode]) => ({ id, mode }))
+  }
+
+  /**
+   * 获取或创建资源读写锁
+   */
+  private getOrCreateResourceLock(resourceId: string): ResourceLockState {
+    let lockState = this.resourceLocks.get(resourceId)
+    if (!lockState) {
+      lockState = {
+        readers: new Set<string>(),
+        writers: new Set<string>(),
+      }
+      this.resourceLocks.set(resourceId, lockState)
+    }
+    return lockState
   }
 
   /**
@@ -122,10 +249,25 @@ export class SchedulerStage {
     const instruction = this.activeInstructions.get(instructionId)
     if (!instruction) return
 
-    // 释放资源
-    const resourceIds = this.getResourceIds(instruction)
-    for (const resourceId of resourceIds) {
-      this.activeResources.delete(resourceId)
+    // 释放资源的活跃指令记录
+    const resourceAccesses = this.getResourceAccesses(instruction)
+    for (const resourceAccess of resourceAccesses) {
+      const lockState = this.resourceLocks.get(resourceAccess.id)
+      if (!lockState) {
+        continue
+      }
+
+      if (resourceAccess.mode === 'read') {
+        lockState.readers.delete(instructionId)
+      } else {
+        lockState.writers.delete(instructionId)
+        }
+        
+        // 如果该资源没有活跃指令了，清理记录
+      if (lockState.readers.size === 0 && lockState.writers.size === 0) {
+        this.resourceLocks.delete(resourceAccess.id)
+        this.resourceStrategies.delete(resourceAccess.id)
+      }
     }
 
     // 从active列表移除
@@ -161,11 +303,29 @@ export class SchedulerStage {
   }
 
   /**
+   * 获取所有待处理指令
+   */
+  getPendingInstructions(): QueuedInstruction[] {
+    return [...this.pendingQueue]
+  }
+
+  /**
    * 清空调度器
    */
   clear(): void {
     this.pendingQueue = []
     this.activeInstructions.clear()
-    this.activeResources.clear()
+    this.resourceStrategies.clear()
+    this.resourceLocks.clear()
   }
+}
+
+interface ResourceLockState {
+  readers: Set<string>
+  writers: Set<string>
+}
+
+interface NormalizedResourceAccess {
+  id: string
+  mode: ResourceAccessMode
 }

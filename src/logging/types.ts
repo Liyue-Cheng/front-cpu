@@ -5,6 +5,17 @@
 import type { PipelineStage, InstructionStatus } from '../types'
 
 /**
+ * 调用源信息（从 Error.stack 解析）
+ */
+export interface CallSource {
+  file: string // 文件路径
+  line: number // 行号
+  column: number // 列号
+  function?: string // 函数名（可选）
+  raw: string // 原始栈帧
+}
+
+/**
  * CPU 指令事件类型
  */
 export enum CPUEventType {
@@ -15,6 +26,7 @@ export enum CPUEventType {
   INSTRUCTION_RESPONDED = 'instruction.responded',
   INSTRUCTION_COMMITTED = 'instruction.committed',
   INSTRUCTION_FAILED = 'instruction.failed',
+  INSTRUCTION_CANCELLED = 'instruction.cancelled',
 
   // 乐观更新
   OPTIMISTIC_APPLIED = 'optimistic.applied',
@@ -57,6 +69,9 @@ export interface CPUEvent {
   // 流水线状态
   pipelineStage: PipelineStage
   instructionStatus: InstructionStatus
+
+  // 调用源（代码位置）
+  callSource?: CallSource
 
   // 性能指标
   latency?: number // 该事件的延迟（相对于上一个事件）

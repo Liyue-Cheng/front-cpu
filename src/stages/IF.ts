@@ -30,7 +30,8 @@ export class InstructionFetchStage {
     type: string,
     payload: TPayload,
     source: 'user' | 'system' | 'test' = 'user',
-    callSource?: CallSource
+    callSource?: CallSource,
+    tags?: string[]
   ): QueuedInstruction<TPayload> {
     if (!correlationIdGenerator) {
       throw new Error('CorrelationIdGenerator未初始化，请先调用setCorrelationIdGenerator()')
@@ -55,6 +56,8 @@ export class InstructionFetchStage {
       timestamps: {
         IF: Date.now(),
       },
+      abortController: new AbortController(),
+      tags: tags || [],
     }
 
     // 放入缓冲区

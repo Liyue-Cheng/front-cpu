@@ -365,21 +365,24 @@ export class CPULogger {
   /**
    * 快速统计（用于 Pipeline status）
    */
-  getQuickStats(): { totalCompleted: number; totalFailed: number } {
+  getQuickStats(): { totalCompleted: number; totalFailed: number; totalCancelled: number } {
     let totalCompleted = 0
     let totalFailed = 0
+    let totalCancelled = 0
 
-    // 遍历所有指令，统计成功和失败次数
+    // 遍历所有指令，统计成功、失败和取消次数
     for (const events of this.eventsByInstruction.values()) {
       const lastEvent = events[events.length - 1]
-      if (lastEvent?.type === 'instruction_completed') {
+      if (lastEvent?.eventType === CPUEventType.INSTRUCTION_COMMITTED) {
         totalCompleted++
-      } else if (lastEvent?.type === 'instruction_failed') {
+      } else if (lastEvent?.eventType === CPUEventType.INSTRUCTION_FAILED) {
         totalFailed++
+      } else if (lastEvent?.eventType === CPUEventType.INSTRUCTION_CANCELLED) {
+        totalCancelled++
       }
     }
 
-    return { totalCompleted, totalFailed }
+    return { totalCompleted, totalFailed, totalCancelled }
   }
 
   /**

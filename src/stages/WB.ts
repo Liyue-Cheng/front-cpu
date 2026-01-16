@@ -9,7 +9,7 @@
 import type { QueuedInstruction } from '../types'
 import { InstructionStatus } from '../types'
 import { getISA } from '../isa'
-import { cpuEventCollector, cpuConsole } from '../logging'
+import { cpuEventCollector, cpuConsole } from '../logging/runtime'
 
 export class WriteBackStage {
   /**
@@ -68,6 +68,12 @@ export class WriteBackStage {
       rollbackExecuted: false,
     }
 
+    // 🔥 如果指令已被取消，只回滚不提交
+    if (instruction.cancelled) {
+      this.rollbackOptimisticUpdate(instruction)
+      return
+    }
+
     if (success) {
       // ==================== 成功路径 ====================
 
@@ -112,8 +118,10 @@ export class WriteBackStage {
       // 🔥 回滚乐观更新
       this.rollbackOptimisticUpdate(instruction)
 
-      // 设置失败状态
-      instruction.status = InstructionStatus.FAILED
+      // 设置失败状态（如果不是已取消）
+      if (instruction.status !== InstructionStatus.CANCELLED) {
+        instruction.status = InstructionStatus.FAILED
+      }
     }
   }
 }

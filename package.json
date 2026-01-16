@@ -1,7 +1,7 @@
 {
-  "name": "@cutie/cpu-pipeline",
+  "name": "front-cpu",
   "version": "0.1.0",
-  "description": "CPU Pipeline - Frontend instruction execution system with out-of-order execution",
+  "description": "FrontCPU - Frontend instruction execution system with out-of-order execution",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
@@ -10,6 +10,10 @@
     ".": {
       "import": "./dist/index.js",
       "types": "./dist/index.d.ts"
+    },
+    "./debug": {
+      "import": "./dist/debug.js",
+      "types": "./dist/debug.d.ts"
     }
   },
   "files": [
@@ -17,35 +21,43 @@
     "src"
   ],
   "scripts": {
-    "dev": "vite playground",
-    "build": "tsc && vite build",
-    "preview": "vite preview playground",
+    "dev": "vite",
+    "build": "tsc",
+    "build:playground": "vite build",
+    "prepublishOnly": "pnpm -s build",
+    "preview": "vite preview",
     "test": "vitest",
     "test:ui": "vitest --ui",
     "bench": "vitest bench",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src --ext .ts",
+    "size:bundle": "node ./scripts/check-bundle-size.mjs",
     "format": "prettier --write \"src/**/*.ts\""
   },
   "keywords": [
+    "front-cpu",
+    "frontcpu",
     "cpu",
     "pipeline",
     "instruction",
     "scheduler",
     "out-of-order",
     "concurrency",
-    "frontend-architecture"
+    "frontend-architecture",
+    "async",
+    "debugging"
   ],
   "author": "",
   "license": "MIT",
   "devDependencies": {
     "@types/node": "^20.0.0",
     "@vitejs/plugin-vue": "^5.0.0",
+    "@vitest/ui": "^1.0.0",
     "@vue/tsconfig": "^0.5.0",
+    "esbuild": "^0.27.2",
     "typescript": "^5.3.0",
     "vite": "^5.0.0",
     "vitest": "^1.0.0",
-    "@vitest/ui": "^1.0.0",
     "vue": "^3.4.0"
   },
   "peerDependencies": {
@@ -55,5 +67,8 @@
     "vue": {
       "optional": true
     }
+  },
+  "dependencies": {
+    "lucide-vue-next": "^0.547.0"
   }
 }

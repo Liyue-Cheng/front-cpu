@@ -9,10 +9,11 @@ import { SchedulerStage } from './stages/SCH'
 import { ExecuteStage } from './stages/EX'
 import { ResponseStage } from './stages/RES'
 import { WriteBackStage } from './stages/WB'
-import { cpuEventCollector, cpuConsole, cpuLogger } from './logging'
-import { captureCallSource } from './logging/stack-parser'
+import { cpuEventCollector, cpuConsole, captureCallSource } from './logging/runtime'
 import type { QueuedInstruction } from './types'
+import { InstructionStatus } from './types'
 import type { IReactiveState } from './interfaces'
+import { isInstructionCancelled, cancelInstruction } from './utils/InstructionCancellation'
 
 export interface PipelineStatus {
   ifBufferSize: number
@@ -20,6 +21,7 @@ export interface PipelineStatus {
   schActiveSize: number
   totalCompleted: number
   totalFailed: number
+  totalCancelled: number
 }
 
 /**
@@ -67,9 +69,12 @@ export class Pipeline {
   private WB: WriteBackStage
 
   private isRunning = false
-  private tickInterval: number | null = null
+  private tickInterval: ReturnType<typeof setInterval> | null = null
   private readonly TICK_INTERVAL_MS: number
   private readonly MAX_CONCURRENCY: number
+  private totalCompleted = 0
+  private totalFailed = 0
+  private totalCancelled = 0
 
   // 响应式状态
   public status: IReactiveState<PipelineStatus>
@@ -96,6 +101,7 @@ export class Pipeline {
       schActiveSize: 0,
       totalCompleted: 0,
       totalFailed: 0,
+      totalCancelled: 0,
     })
 
     // 创建流水线阶段
@@ -114,7 +120,8 @@ export class Pipeline {
   dispatch<TPayload, TResult = any>(
     type: string,
     payload: TPayload,
-    source: 'user' | 'system' | 'test' = 'user'
+    source: 'user' | 'system' | 'test' = 'user',
+    options?: { tags?: string[] }
   ): Promise<TResult> {
     return new Promise((resolve, reject) => {
       // 🔒 检查流水线是否在运行
@@ -131,7 +138,7 @@ export class Pipeline {
       const callSource = captureCallSource(1)
 
       // IF: 获取指令
-      const instruction = this.IF.fetchInstruction(type, payload, source, callSource)
+      const instruction = this.IF.fetchInstruction(type, payload, source, callSource, options?.tags)
 
       // 🔥 保存 Promise resolvers
       this.promiseResolvers.set(instruction.id, { resolve, reject })
@@ -163,7 +170,7 @@ export class Pipeline {
     this.isRunning = true
 
     // 启动调度器的tick循环
-    this.tickInterval = window.setInterval(() => {
+    this.tickInterval = globalThis.setInterval(() => {
       this.SCH.tick()
       this.processActiveInstructions()
       this.updateStatus()
@@ -181,7 +188,7 @@ export class Pipeline {
     this.isRunning = false
 
     if (this.tickInterval !== null) {
-      clearInterval(this.tickInterval)
+      globalThis.clearInterval(this.tickInterval)
       this.tickInterval = null
     }
 
@@ -205,12 +212,16 @@ export class Pipeline {
     this.promiseResolvers.clear()
 
     // 重置状态
+    this.totalCompleted = 0
+    this.totalFailed = 0
+    this.totalCancelled = 0
     this.status.setValue({
       ifBufferSize: 0,
       schPendingSize: 0,
       schActiveSize: 0,
       totalCompleted: 0,
       totalFailed: 0,
+      totalCancelled: 0,
     })
 
     console.log('%c🔄 CPU流水线已重置', 'color: #9C27B0; font-weight: bold')
@@ -228,26 +239,64 @@ export class Pipeline {
         continue
       }
 
+      // 🔥 检查是否已被取消（switchMap 等场景）
+      if (isInstructionCancelled(instruction)) {
+        // 立即处理取消，不再进入执行流程
+        this.handleCancelledInstruction(instruction)
+        continue
+      }
+
       // 异步执行指令
       this.executeInstruction(instruction)
     }
   }
 
   /**
+   * 处理已取消的指令
+   * 直接完成清理工作，不再进入 EX/RES/WB 流程
+   */
+  private handleCancelledInstruction(instruction: QueuedInstruction): void {
+    // 标记 WB 时间戳（虽然没有真正执行 WB）
+    instruction.timestamps.WB = Date.now()
+
+    // 释放资源
+    this.SCH.releaseInstruction(instruction.id)
+
+    // 计算持续时间
+    const duration =
+      (instruction.timestamps.WB || Date.now()) - (instruction.timestamps.IF || Date.now())
+
+    // 记录取消事件
+    cpuEventCollector.onInstructionCancelled(instruction)
+    cpuConsole.onInstructionCancelled(instruction, duration)
+    this.totalCancelled += 1
+
+    // Reject Promise
+    const resolver = this.promiseResolvers.get(instruction.id)
+    if (resolver) {
+      resolver.reject(instruction.error || new Error('Instruction was cancelled'))
+      this.promiseResolvers.delete(instruction.id)
+    }
+
+    // 更新状态
+    this.updateStatus()
+  }
+
+  /**
    * 执行单个指令
    */
   private async executeInstruction(instruction: QueuedInstruction): Promise<void> {
-    let error: Error | undefined
+    let executionError: Error | undefined
 
     try {
       // EX: 执行
       await this.EX.execute(instruction)
     } catch (err) {
-      error = err as Error
+      executionError = err as Error
     }
 
     // RES: 处理响应
-    const { success } = this.RES.processResponse(instruction, error)
+    const { success } = this.RES.processResponse(instruction, executionError)
 
     // WB: 写回
     await this.WB.writeBack(instruction, success)
@@ -255,15 +304,29 @@ export class Pipeline {
     // 释放资源
     this.SCH.releaseInstruction(instruction.id)
 
-    // 🎯 记录指令完成/失败事件
+    // 🎯 获取最终错误信息
+    // 优先级：instruction.error（可能在 SCH/EX/RES 任何阶段设置） > 执行时捕获的错误 > 未知错误
+    const finalError = instruction.error || executionError || new Error('未知错误')
+
+    // 🎯 记录指令完成/失败/取消事件
     const duration =
       (instruction.timestamps.WB || Date.now()) - (instruction.timestamps.IF || Date.now())
+    
     if (success) {
+      // 成功
       cpuEventCollector.onInstructionCommitted(instruction)
       cpuConsole.onInstructionSuccess(instruction, duration)
+      this.totalCompleted += 1
+    } else if (instruction.status === InstructionStatus.CANCELLED) {
+      // 被取消（不算失败）
+      cpuEventCollector.onInstructionCancelled(instruction)
+      cpuConsole.onInstructionCancelled(instruction, duration)
+      this.totalCancelled += 1
     } else {
-      cpuEventCollector.onInstructionFailed(instruction, error || new Error('未知错误'))
-      cpuConsole.onInstructionFailure(instruction, error || new Error('未知错误'), duration)
+      // 失败
+      cpuEventCollector.onInstructionFailed(instruction, finalError)
+      cpuConsole.onInstructionFailure(instruction, finalError, duration)
+      this.totalFailed += 1
     }
 
     // 🔥 Resolve/Reject Promise (if awaited)
@@ -272,7 +335,7 @@ export class Pipeline {
       if (success) {
         resolver.resolve(instruction.result)
       } else {
-        resolver.reject(error || new Error('未知错误'))
+        resolver.reject(finalError)
       }
       this.promiseResolvers.delete(instruction.id)
     }
@@ -282,17 +345,103 @@ export class Pipeline {
   }
 
   /**
+   * 按标签批量取消指令
+   * @param tags 要取消的标签（字符串或字符串数组）
+   * @returns 取消的指令数量
+   */
+  flush(tags: string | string[]): number {
+    const targetTags = Array.isArray(tags) ? tags : [tags]
+    let cancelledCount = 0
+
+    // 1. 取消 SCH 中的 pending 指令
+    const pendingInstructions = this.SCH.getPendingInstructions()
+    for (const instruction of pendingInstructions) {
+      if (this.hasMatchingTags(instruction, targetTags)) {
+        cancelInstruction(instruction, `Flushed by tags: ${targetTags.join(', ')}`, 'SCH')
+        cancelledCount++
+      }
+    }
+
+    // 2. 取消 SCH 中的 active 指令
+    const activeInstructions = this.SCH.getActiveInstructions()
+    for (const instruction of activeInstructions) {
+      if (this.hasMatchingTags(instruction, targetTags)) {
+        cancelInstruction(instruction, `Flushed by tags: ${targetTags.join(', ')}`, 'SCH')
+        cancelledCount++
+      }
+    }
+
+    return cancelledCount
+  }
+
+  /**
+   * 检查指令是否包含匹配的标签
+   */
+  private hasMatchingTags(instruction: QueuedInstruction, targetTags: string[]): boolean {
+    if (!instruction.tags || instruction.tags.length === 0) {
+      return false
+    }
+    return targetTags.some(tag => instruction.tags!.includes(tag))
+  }
+
+  /**
+   * 获取带特定标签的指令
+   */
+  getInstructionsByTags(tags: string[]): QueuedInstruction[] {
+    const allInstructions = [
+      ...this.SCH.getPendingInstructions(),
+      ...this.SCH.getActiveInstructions()
+    ]
+    return allInstructions.filter(instruction => this.hasMatchingTags(instruction, tags))
+  }
+
+  /**
+   * 获取所有活跃标签
+   */
+  getActiveTags(): string[] {
+    const allInstructions = [
+      ...this.SCH.getPendingInstructions(),
+      ...this.SCH.getActiveInstructions()
+    ]
+    const tagSet = new Set<string>()
+    for (const instruction of allInstructions) {
+      if (instruction.tags) {
+        instruction.tags.forEach(tag => tagSet.add(tag))
+      }
+    }
+    return Array.from(tagSet)
+  }
+
+  /**
+   * 获取标签统计信息
+   */
+  getTagStats(): Record<string, number> {
+    const allInstructions = [
+      ...this.SCH.getPendingInstructions(),
+      ...this.SCH.getActiveInstructions()
+    ]
+    const tagStats: Record<string, number> = {}
+    for (const instruction of allInstructions) {
+      if (instruction.tags) {
+        instruction.tags.forEach(tag => {
+          tagStats[tag] = (tagStats[tag] || 0) + 1
+        })
+      }
+    }
+    return tagStats
+  }
+
+  /**
    * 更新流水线状态
    */
   private updateStatus(): void {
-    const quickStats = cpuLogger.getQuickStats()
-
     this.status.setValue({
       ifBufferSize: this.IF.getBufferSize(),
       schPendingSize: this.SCH.getPendingQueueSize(),
       schActiveSize: this.SCH.getActiveCount(),
-      totalCompleted: quickStats.totalCompleted,
-      totalFailed: quickStats.totalFailed,
+      totalCompleted: this.totalCompleted,
+      totalFailed: this.totalFailed,
+      totalCancelled: this.totalCancelled,
     })
   }
 

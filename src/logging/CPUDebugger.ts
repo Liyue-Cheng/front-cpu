@@ -26,6 +26,7 @@ export class CPUDebugger {
       .map(([instructionId, events]) => {
         const firstEvent = events[0]
         const lastEvent = events[events.length - 1]
+        if (!firstEvent || !lastEvent) return null
         const duration = lastEvent.timestamp - firstEvent.timestamp
 
         return {
@@ -35,7 +36,7 @@ export class CPUDebugger {
           events,
         }
       })
-      .filter((item) => item.duration > 0)
+      .filter((item): item is NonNullable<typeof item> => item !== null && item.duration > 0)
 
     return withDuration.sort((a, b) => b.duration - a.duration).slice(0, limit)
   }
@@ -138,8 +139,8 @@ export class CPUDebugger {
       throw new Error(`Instruction ${instructionId} not found`)
     }
 
-    const firstEvent = events[0]
-    const lastEvent = events[events.length - 1]
+    const firstEvent = events[0]!
+    const lastEvent = events[events.length - 1]!
     const totalDuration = lastEvent.timestamp - firstEvent.timestamp
 
     // 计算每个阶段的耗时

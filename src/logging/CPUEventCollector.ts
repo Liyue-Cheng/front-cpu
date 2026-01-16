@@ -16,7 +16,7 @@ export class CPUEventCollector {
   private flushInterval: number = 50 // 50ms 批量刷新
   private maxBatchSize: number = 100
   private enabled: boolean = true
-  private flushTimer: number | null = null
+  private flushTimer: ReturnType<typeof setInterval> | null = null
 
   constructor() {
     this.startAutoFlush()
@@ -26,7 +26,7 @@ export class CPUEventCollector {
    * 启动自动刷新
    */
   private startAutoFlush(): void {
-    this.flushTimer = window.setInterval(() => {
+    this.flushTimer = globalThis.setInterval(() => {
       this.flush()
     }, this.flushInterval)
   }
@@ -36,7 +36,7 @@ export class CPUEventCollector {
    */
   destroy(): void {
     if (this.flushTimer !== null) {
-      clearInterval(this.flushTimer)
+      globalThis.clearInterval(this.flushTimer)
       this.flushTimer = null
     }
     this.flush() // 最后刷新一次
@@ -172,6 +172,32 @@ export class CPUEventCollector {
         tags: ['committed', 'success'],
         ...(instruction.writeBackExecution?.hasCommit && { hasCommit: true }),
         ...(instruction.optimisticSnapshot && { optimisticUpdate: true }),
+      },
+    })
+  }
+
+  /**
+   * 便捷方法：指令被取消
+   */
+  onInstructionCancelled(instruction: QueuedInstruction): void {
+    // 计算取消时的执行时间
+    const totalDuration = instruction.timestamps.WB && instruction.timestamps.IF
+      ? instruction.timestamps.WB - instruction.timestamps.IF
+      : undefined
+
+    this.emit({
+      eventType: CPUEventType.INSTRUCTION_CANCELLED,
+      instructionId: instruction.id,
+      instructionType: instruction.type,
+      correlationId: instruction.context.correlationId,
+      pipelineStage: PipelineStage.WB,
+      instructionStatus: InstructionStatus.CANCELLED,
+      callSource: instruction.context.callSource,
+      payload: {
+        originalPayload: instruction.payload,
+        cancelReason: instruction.cancelReason,
+        cancelledAt: instruction.cancelledAt,
+        totalDuration,
       },
     })
   }

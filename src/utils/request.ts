@@ -1,5 +1,5 @@
 /**
- * CPU Pipeline 统一请求工具（解耦版）
+ * FrontCPU 统一请求工具（解耦版）
  *
  * 通过依赖注入实现HTTP客户端解耦
  *
@@ -29,7 +29,8 @@ export function setHttpClient(client: IHttpClient): void {
 async function executeSingleRequest(
   config: RequestConfig,
   payload: any,
-  context: InstructionContext
+  context: InstructionContext,
+  abortSignal?: AbortSignal
 ): Promise<any> {
   if (!httpClient) {
     throw new Error('HttpClient未初始化，请先调用setHttpClient()')
@@ -47,7 +48,10 @@ async function executeSingleRequest(
     ...config.headers,
   }
 
-  const requestConfig = { headers }
+  const requestConfig = { 
+    headers,
+    signal: abortSignal  // 传递取消信号
+  }
 
   // 根据方法执行请求
   switch (config.method) {
@@ -86,11 +90,12 @@ function isMultiRequestConfig(
 export async function executeRequest(
   config: RequestConfig | MultiRequestConfig,
   payload: any,
-  context: InstructionContext
+  context: InstructionContext,
+  abortSignal?: AbortSignal
 ): Promise<any> {
   // 单个请求
   if (!isMultiRequestConfig(config)) {
-    return await executeSingleRequest(config, payload, context)
+    return await executeSingleRequest(config, payload, context, abortSignal)
   }
 
   // 多个请求
@@ -100,12 +105,12 @@ export async function executeRequest(
 
   if (mode === 'parallel') {
     // 🔥 并发执行所有请求
-    results = await Promise.all(requests.map((req) => executeSingleRequest(req, payload, context)))
+    results = await Promise.all(requests.map((req) => executeSingleRequest(req, payload, context, abortSignal)))
   } else {
     // 🔥 串行执行所有请求
     results = []
     for (const req of requests) {
-      const result = await executeSingleRequest(req, payload, context)
+      const result = await executeSingleRequest(req, payload, context, abortSignal)
       results.push(result)
     }
   }

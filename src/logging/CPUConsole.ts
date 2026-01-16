@@ -206,6 +206,56 @@ export class CPUConsole {
   }
 
   /**
+   * 指令被取消
+   */
+  onInstructionCancelled(instruction: QueuedInstruction, duration: number): void {
+    if (!this.shouldPrint(instruction.type)) return
+
+    // 🔍 格式化调用源信息
+    const callSourceInfo = instruction.context.callSource
+      ? ` %c📍 ${formatCallSourceShort(instruction.context.callSource)}`
+      : ''
+
+    // 使用橙色表示取消（不同于红色的失败）
+    console.groupCollapsed(
+      `%c[指令取消] %c${this.formatTime()} %c${instruction.type}%c %c${duration}ms${callSourceInfo}`,
+      'color: #f59e0b; font-weight: bold',
+      'color: #666; font-size: 11px',
+      'color: #f59e0b; font-weight: bold; background: #f59e0b15; padding: 2px 6px; border-radius: 3px',
+      'color: #f59e0b',
+      'color: #f59e0b; font-weight: bold',
+      ...(callSourceInfo ? ['color: #8b5cf6; font-weight: bold'] : [])
+    )
+
+    // 显示取消原因
+    console.warn(
+      `%c原因: ${instruction.cancelReason || '未知原因'}`,
+      'color: #f59e0b; font-weight: bold'
+    )
+
+    // 显示取消阶段
+    if (instruction.cancelledAt) {
+      console.log(
+        `%c🔸 取消阶段: ${instruction.cancelledAt}`,
+        'color: #f59e0b'
+      )
+    }
+
+    // 🔥 显示指令输入参数
+    if (this.level >= ConsoleLevel.NORMAL) {
+      console.log('%c📝 指令参数 (Payload):', 'color: #3b82f6; font-weight: bold')
+      console.log(instruction.payload)
+    }
+
+    // 显示流水线阶段
+    if (this.level >= ConsoleLevel.VERBOSE) {
+      this.printPipelineStages(instruction)
+    }
+
+    console.groupEnd()
+  }
+
+  /**
    * 指令失败
    */
   onInstructionFailure(instruction: QueuedInstruction, error: Error, duration: number): void {

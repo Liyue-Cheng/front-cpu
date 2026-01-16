@@ -1,16 +1,20 @@
-import { defineConfig } from 'vitest/config'
-import path from 'path'
+import { defineConfig } from "vitest/config";
+import path from "path";
 
 export default defineConfig({
   test: {
     globals: true,
-    environment: 'node',
-    include: ['tests/**/*.test.ts', 'benchmark/**/*.bench.ts'],
+    environment: "node",
+    include: ["tests/**/*.test.ts"],
+    exclude: ["benchmark/**"],
+  },
+  benchmark: {
+    include: ["benchmark/**/*.bench.ts"],
   },
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, './src'),
+      "@": path.resolve(__dirname, "./src"),
     },
   },
-})
+});
 

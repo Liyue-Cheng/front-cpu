@@ -1,4 +1,4 @@
-# CPU Pipeline Project Setup - Complete! 🎉
+# FrontCPU Project Setup - Complete!
 
 **Date**: 2025-10-24  
 **Status**: ✅ Ready for Development
@@ -8,7 +8,7 @@
 ## 📁 Project Structure
 
 ```
-cpu-pipeline/
+front-cpu/
 ├── src/                          # Core library
 │   ├── Pipeline.ts               # Main pipeline controller
 │   ├── stages/                   # Pipeline stages (IF, SCH, EX, RES, WB)
@@ -79,15 +79,18 @@ pnpm bench
 The interactive playground includes:
 
 ✅ **Control Panel**
+
 - Start/Stop/Reset pipeline
 - Real-time status indicator
 
 ✅ **Pipeline Status Monitor**
+
 - IF Buffer size
 - SCH Pending/Active counts
 - Completed/Failed instruction counters
 
 ✅ **Quick Test Buttons**
+
 - ✅ Quick Success - Instant success
 - ⏱️ Delayed - 2s delay test
 - ❌ Test Failure - Error handling test
@@ -95,6 +98,7 @@ The interactive playground includes:
 - 📦 Batch - 10x parallel test
 
 ✅ **Execution Logs**
+
 - Real-time log display
 - Color-coded by status (success/error/info)
 - Timestamp for each event
@@ -187,7 +191,7 @@ Run with: `pnpm bench`
 
 ### 1. Interactive Playground
 
-A full-featured Vue application for testing and demonstrating CPU Pipeline:
+A full-featured Vue application for testing and demonstrating FrontCPU:
 
 - Visual pipeline status monitoring
 - Quick test scenarios
@@ -267,15 +271,16 @@ Professional build setup:
 
 ## 🌐 Integration with Cutie Project
 
-The CPU Pipeline is now:
+FrontCPU is now:
 
-- ✅ Independent project at `dashboard/cpu-pipeline`
-- ✅ Referenced by Cutie via `../cpu-pipeline/src/index.ts`
+- ✅ Independent project at `dashboard/front-cpu`
+- ✅ Referenced by Cutie via `../front-cpu/src/index.ts`
 - ✅ Works seamlessly with Cutie's HMR
 - ✅ Can be developed independently
 
 Cutie's integration:
-- Path alias: `@cutie/cpu-pipeline` → `../cpu-pipeline/src/index.ts`
+
+- Path alias: `front-cpu` → `../front-cpu/src/index.ts`
 - TypeScript path mapping configured
 - Vite alias configured
 - No monorepo dependency
@@ -284,12 +289,12 @@ Cutie's integration:
 
 ## 🎉 Success Metrics
 
-✅ **Separation**: CPU Pipeline is now a standalone project  
+✅ **Separation**: FrontCPU is now a standalone project  
 ✅ **Testability**: Full test suite in place  
 ✅ **Observability**: Interactive playground for testing  
 ✅ **Performance**: Benchmark suite ready  
 ✅ **Documentation**: README and guides  
-✅ **Ready to Publish**: Proper package.json configuration  
+✅ **Ready to Publish**: Proper package.json configuration
 
 ---
 
@@ -304,12 +309,35 @@ Cutie's integration:
 
 ### Next Actions 👉
 
-1. **Install dependencies**: `cd cpu-pipeline && pnpm install`
+1. **Install dependencies**: `cd front-cpu && pnpm install`
 2. **Start playground**: `pnpm dev`
 3. **Run tests**: `pnpm test`
 4. **Run benchmarks**: `pnpm bench`
 
 ---
 
-**The CPU Pipeline project is now a professional, independent package ready for development and eventual publication! 🎉**
+**The FrontCPU project is now a professional, independent package ready for development and eventual publication!**
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
