@@ -1,4 +1,4 @@
-export type CPUConsoleLocale = 'en' | 'zh-CN' | 'bilingual'
+export type CPUConsoleLocale = 'en' | 'zh-CN'
 
 export type CPUConsoleI18nKey =
   | 'instruction.created'
@@ -150,9 +150,6 @@ function format(template: string, params: Record<string, any> | undefined): stri
 }
 
 export function createCPUConsoleTranslator(locale: CPUConsoleLocale): CPUConsoleTranslate {
-  if (locale === 'bilingual') {
-    return (key, params) => `${format(ZH_CN[key], params)} / ${format(EN[key], params)}`
-  }
   const dict = locale === 'zh-CN' ? ZH_CN : EN
   return (key, params) => format(dict[key], params)
 }

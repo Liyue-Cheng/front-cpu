@@ -29,7 +29,7 @@ export class CPUConsole {
   }
 
   /**
-   * 设置语言（en / zh-CN / bilingual）
+   * 设置语言（en / zh-CN）
    */
   setLocale(locale: CPUConsoleLocale): void {
     this.locale = locale
@@ -68,9 +68,13 @@ export class CPUConsole {
     }
 
     const savedLocale = localStorage.getItem('cpu-console-locale') as CPUConsoleLocale | null
-    if (savedLocale === 'en' || savedLocale === 'zh-CN' || savedLocale === 'bilingual') {
+    // 兼容旧值：bilingual 直接回落到 zh-CN
+    if (savedLocale === 'en' || savedLocale === 'zh-CN') {
       this.locale = savedLocale
       this.translator = createCPUConsoleTranslator(savedLocale)
+    } else if ((savedLocale as any) === 'bilingual') {
+      this.locale = 'zh-CN'
+      this.translator = createCPUConsoleTranslator('zh-CN')
     }
   }
 
@@ -79,10 +83,10 @@ export class CPUConsole {
   }
 
   private getDefaultLocale(): CPUConsoleLocale {
-    // 默认策略：中文环境输出双语，否则英文
+    // 默认策略：中文环境输出中文，否则英文
     if (typeof navigator !== 'undefined') {
       const lang = navigator.language || ''
-      if (lang.toLowerCase().startsWith('zh')) return 'bilingual'
+      if (lang.toLowerCase().startsWith('zh')) return 'zh-CN'
     }
     return 'en'
   }
