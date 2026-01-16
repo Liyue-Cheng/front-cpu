@@ -10,6 +10,8 @@ dist-playground/
 *~
 .env
 .env.local
+.npmrc
+*.tgz
 coverage/
 .nyc_output/
 
