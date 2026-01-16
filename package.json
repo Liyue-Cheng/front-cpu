@@ -1,6 +1,6 @@
 {
   "name": "front-cpu",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "FrontCPU - Frontend instruction execution system with out-of-order execution",
   "type": "module",
   "main": "./dist/index.js",
