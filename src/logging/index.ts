@@ -16,6 +16,8 @@ export { cpuDebugger, CPUDebugger } from './CPUDebugger'
 
 // 控制台
 export { cpuConsole, CPUConsole } from './CPUConsole'
+export type { CPUConsoleLocale, CPUConsoleTranslate, CPUConsoleI18nKey } from './console-i18n'
+export { createCPUConsoleTranslator } from './console-i18n'
 
 // 调用栈解析工具
 export { captureCallSource, formatCallSource, formatCallSourceShort } from './stack-parser'

@@ -11,14 +11,41 @@
 import type { QueuedInstruction } from '../types'
 import { ConsoleLevel } from './types'
 import { formatCallSourceShort } from './stack-parser'
+import {
+  createCPUConsoleTranslator,
+  type CPUConsoleLocale,
+  type CPUConsoleTranslate,
+} from './console-i18n'
 
 export class CPUConsole {
   private enabled: boolean = true
   private level: ConsoleLevel = ConsoleLevel.NORMAL
   private filter: Set<string> = new Set() // 指令类型过滤
+  private locale: CPUConsoleLocale = this.getDefaultLocale()
+  private translator: CPUConsoleTranslate = createCPUConsoleTranslator(this.locale)
 
   constructor() {
     this.loadSettings()
+  }
+
+  /**
+   * 设置语言（en / zh-CN / bilingual）
+   */
+  setLocale(locale: CPUConsoleLocale): void {
+    this.locale = locale
+    this.translator = createCPUConsoleTranslator(locale)
+    localStorage.setItem('cpu-console-locale', locale)
+  }
+
+  /**
+   * 自定义翻译函数（不依赖任何 i18n 框架）
+   */
+  setI18nTranslator(t: CPUConsoleTranslate): void {
+    this.translator = t
+  }
+
+  getLocale(): CPUConsoleLocale {
+    return this.locale
   }
 
   /**
@@ -39,6 +66,25 @@ export class CPUConsole {
         // 忽略解析错误
       }
     }
+
+    const savedLocale = localStorage.getItem('cpu-console-locale') as CPUConsoleLocale | null
+    if (savedLocale === 'en' || savedLocale === 'zh-CN' || savedLocale === 'bilingual') {
+      this.locale = savedLocale
+      this.translator = createCPUConsoleTranslator(savedLocale)
+    }
+  }
+
+  private t(key: Parameters<CPUConsoleTranslate>[0], params?: Parameters<CPUConsoleTranslate>[1]): string {
+    return this.translator(key as any, params)
+  }
+
+  private getDefaultLocale(): CPUConsoleLocale {
+    // 默认策略：中文环境输出双语，否则英文
+    if (typeof navigator !== 'undefined') {
+      const lang = navigator.language || ''
+      if (lang.toLowerCase().startsWith('zh')) return 'bilingual'
+    }
+    return 'en'
   }
 
   /**
@@ -82,7 +128,7 @@ export class CPUConsole {
 
       // 🎯 使用与指令成功一致的分组格式
       console.groupCollapsed(
-        `%c[指令创建] %c${this.formatTime()} %c${instruction.type}%c${callSourceInfo}`,
+        `%c[${this.t('instruction.created')}] %c${this.formatTime()} %c${instruction.type}%c${callSourceInfo}`,
         'color: #3b82f6; font-weight: bold',
         'color: #666; font-size: 11px',
         'color: #3b82f6; font-weight: bold; background: #3b82f615; padding: 2px 6px; border-radius: 3px',
@@ -91,7 +137,7 @@ export class CPUConsole {
       )
 
       // 🔥 显示指令基本信息
-      console.log('%c📋 指令信息:', 'color: #3b82f6; font-weight: bold')
+      console.log(`%c📋 ${this.t('label.instructionInfo')}`, 'color: #3b82f6; font-weight: bold')
       console.table({
         'Instruction ID': instruction.id,
         'Correlation ID': instruction.context.correlationId,
@@ -103,15 +149,15 @@ export class CPUConsole {
 
       // 🔥 显示指令参数
       if (this.level >= ConsoleLevel.DEBUG) {
-        console.log('%c📝 指令参数 (Payload):', 'color: #3b82f6; font-weight: bold')
+        console.log(`%c📝 ${this.t('label.payload')}`, 'color: #3b82f6; font-weight: bold')
         console.log(instruction.payload)
       } else {
-        console.log('%c📝 指令参数: (use level=DEBUG to see payload)', 'color: #666; font-style: italic')
+        console.log(`%c📝 ${this.t('label.payloadDebugOnly')}`, 'color: #666; font-style: italic')
       }
 
       // 🔥 显示调用源详情
       if (instruction.context.callSource && this.level >= ConsoleLevel.VERBOSE) {
-        console.log('%c📍 调用源详情:', 'color: #8b5cf6; font-weight: bold')
+        console.log(`%c📍 ${this.t('label.callSourceDetails')}`, 'color: #8b5cf6; font-weight: bold')
         console.table({
           'File': instruction.context.callSource.file,
           'Line': instruction.context.callSource.line,
@@ -137,7 +183,7 @@ export class CPUConsole {
 
     // 🎯 核心：折叠分组，方便查看
     console.groupCollapsed(
-      `%c[指令成功] %c${this.formatTime()} %c${instruction.type}%c %c${duration}ms${callSourceInfo}`,
+      `%c[${this.t('instruction.success')}] %c${this.formatTime()} %c${instruction.type}%c %c${duration}ms${callSourceInfo}`,
       'color: #10b981; font-weight: bold',
       'color: #666; font-size: 11px',
       'color: #10b981; font-weight: bold; background: #10b98115; padding: 2px 6px; border-radius: 3px',
@@ -148,47 +194,47 @@ export class CPUConsole {
 
     // 🔥 显示指令输入参数
     if (this.level >= ConsoleLevel.NORMAL) {
-      console.log('%c📝 指令参数 (Payload):', 'color: #3b82f6; font-weight: bold')
+      console.log(`%c📝 ${this.t('label.payload')}`, 'color: #3b82f6; font-weight: bold')
       console.log(instruction.payload)
     }
 
     // 🔥 显示后端返回结果
     if (instruction.result && this.level >= ConsoleLevel.NORMAL) {
-      console.log('%c📥 后端返回 (Result):', 'color: #10b981; font-weight: bold')
+      console.log(`%c📥 ${this.t('label.backendResult')}`, 'color: #10b981; font-weight: bold')
       console.log(instruction.result)
     }
 
     // 🔥 显示WB阶段真实执行内容
     if (this.level >= ConsoleLevel.VERBOSE && instruction.writeBackExecution) {
       const wbExec = instruction.writeBackExecution
-      console.log('%c💾 WB阶段执行记录:', 'color: #8b5cf6; font-weight: bold')
+      console.log(`%c💾 ${this.t('label.wbExecution')}`, 'color: #8b5cf6; font-weight: bold')
 
       if (wbExec.hasCommit) {
         if (wbExec.commitSuccess === true) {
-          console.log('  ✅ commit() 函数执行成功')
-          console.log('  📝 commit 调用参数:', wbExec.commitArgs)
+          console.log(`  ${this.t('wb.commitOk')}`)
+          console.log(`  ${this.t('wb.commitArgs')}`, wbExec.commitArgs)
         } else if (wbExec.commitSuccess === false) {
-          console.log('  ❌ commit() 函数执行失败')
-          console.log('  📝 commit 调用参数:', wbExec.commitArgs)
-          console.log('  🚨 commit 错误:', wbExec.commitError)
+          console.log(`  ${this.t('wb.commitFail')}`)
+          console.log(`  ${this.t('wb.commitArgs')}`, wbExec.commitArgs)
+          console.log(`  ${this.t('wb.commitError')}`, wbExec.commitError)
         } else {
-          console.log('  ⚠️  commit() 状态未知')
+          console.log(`  ${this.t('wb.commitUnknown')}`)
         }
       } else {
-        console.log('  ⏭️  无 commit() 函数')
+        console.log(`  ${this.t('wb.noCommit')}`)
       }
 
       if (wbExec.rollbackExecuted) {
-        console.log('  🔄 执行了乐观更新回滚')
-        console.log('  📋 回滚快照:', wbExec.rollbackSnapshot)
+        console.log(`  ${this.t('wb.rollbackExecuted')}`)
+        console.log(`  ${this.t('wb.rollbackSnapshot')}`, wbExec.rollbackSnapshot)
         if (wbExec.rollbackError) {
-          console.log('  🚨 回滚错误:', wbExec.rollbackError)
+          console.log(`  ${this.t('wb.rollbackError')}`, wbExec.rollbackError)
         }
       }
 
       // 显示中断处理器注册（成功时）
       if (instruction.status === 'committed') {
-        console.log('  🎯 已注册到中断处理器 (SSE去重)')
+        console.log(`  ${this.t('wb.interruptRegistered')}`)
       }
     }
 
@@ -218,7 +264,7 @@ export class CPUConsole {
 
     // 使用橙色表示取消（不同于红色的失败）
     console.groupCollapsed(
-      `%c[指令取消] %c${this.formatTime()} %c${instruction.type}%c %c${duration}ms${callSourceInfo}`,
+      `%c[${this.t('instruction.cancelled')}] %c${this.formatTime()} %c${instruction.type}%c %c${duration}ms${callSourceInfo}`,
       'color: #f59e0b; font-weight: bold',
       'color: #666; font-size: 11px',
       'color: #f59e0b; font-weight: bold; background: #f59e0b15; padding: 2px 6px; border-radius: 3px',
@@ -229,21 +275,21 @@ export class CPUConsole {
 
     // 显示取消原因
     console.warn(
-      `%c原因: ${instruction.cancelReason || '未知原因'}`,
+      `%c${this.t('label.reason')} ${instruction.cancelReason || this.t('common.unknownReason')}`,
       'color: #f59e0b; font-weight: bold'
     )
 
     // 显示取消阶段
     if (instruction.cancelledAt) {
       console.log(
-        `%c🔸 取消阶段: ${instruction.cancelledAt}`,
+        `%c🔸 ${this.t('label.cancelStage')} ${instruction.cancelledAt}`,
         'color: #f59e0b'
       )
     }
 
     // 🔥 显示指令输入参数
     if (this.level >= ConsoleLevel.NORMAL) {
-      console.log('%c📝 指令参数 (Payload):', 'color: #3b82f6; font-weight: bold')
+      console.log(`%c📝 ${this.t('label.payload')}`, 'color: #3b82f6; font-weight: bold')
       console.log(instruction.payload)
     }
 
@@ -268,7 +314,7 @@ export class CPUConsole {
 
     // 🔥 失败时自动展开，方便排查
     console.group(
-      `%c[指令失败] %c${this.formatTime()} %c${instruction.type}%c %c${duration}ms${callSourceInfo}`,
+      `%c[${this.t('instruction.failed')}] %c${this.formatTime()} %c${instruction.type}%c %c${duration}ms${callSourceInfo}`,
       'color: #ef4444; font-weight: bold',
       'color: #666; font-size: 11px',
       'color: #ef4444; font-weight: bold; background: #ef444415; padding: 2px 6px; border-radius: 3px',
@@ -278,17 +324,17 @@ export class CPUConsole {
     )
 
     // 显示错误信息
-    console.error(`%c原因: ${error.message}`, 'color: #ef4444; font-weight: bold')
+    console.error(`%c${this.t('label.reason')} ${error.message}`, 'color: #ef4444; font-weight: bold')
 
     // 🔥 显示指令输入参数
     if (this.level >= ConsoleLevel.NORMAL) {
-      console.log('%c📝 指令参数 (Payload):', 'color: #3b82f6; font-weight: bold')
+      console.log(`%c📝 ${this.t('label.payload')}`, 'color: #3b82f6; font-weight: bold')
       console.log(instruction.payload)
     }
 
     // 显示是否回滚
     if (instruction.optimisticSnapshot) {
-      console.log('%c🔄 已回滚乐观更新', 'color: #f59e0b; font-weight: bold')
+      console.log(`%c🔄 ${this.t('optimistic.rolledBack')}`, 'color: #f59e0b; font-weight: bold')
     }
 
     // 显示流水线阶段
@@ -321,7 +367,7 @@ export class CPUConsole {
         : ''
 
       console.groupCollapsed(
-        `%c[乐观更新] %c${this.formatTime()} %c${instruction.type}%c${callSourceInfo}`,
+        `%c[${this.t('optimistic.applied')}] %c${this.formatTime()} %c${instruction.type}%c${callSourceInfo}`,
         'color: #8b5cf6; font-weight: bold',
         'color: #666; font-size: 11px',
         'color: #8b5cf6; font-weight: bold; background: #8b5cf615; padding: 2px 6px; border-radius: 3px',
@@ -331,13 +377,13 @@ export class CPUConsole {
 
       // 显示乐观更新的 payload
       if (this.level >= ConsoleLevel.DEBUG) {
-        console.log('%c📝 更新内容:', 'color: #8b5cf6; font-weight: bold')
+        console.log(`%c📝 ${this.t('label.payload')}`, 'color: #8b5cf6; font-weight: bold')
         console.log(instruction.payload)
       }
 
       // 显示快照信息
       if (instruction.optimisticSnapshot) {
-        console.log('%c💾 已保存快照（用于回滚）', 'color: #10b981; font-size: 11px')
+        console.log(`%c💾 ${this.t('label.snapshotSaved')}`, 'color: #10b981; font-size: 11px')
       }
 
       console.groupEnd()
@@ -359,7 +405,7 @@ export class CPUConsole {
 
       // 🔥 回滚重要，使用展开分组便于立即查看
       console.group(
-        `%c[乐观回滚] %c${this.formatTime()} %c${instruction.type}%c${callSourceInfo}`,
+        `%c[${this.t('optimistic.rolledBack')}] %c${this.formatTime()} %c${instruction.type}%c${callSourceInfo}`,
         'color: #f59e0b; font-weight: bold',
         'color: #666; font-size: 11px',
         'color: #f59e0b; font-weight: bold; background: #f59e0b15; padding: 2px 6px; border-radius: 3px',
@@ -368,11 +414,11 @@ export class CPUConsole {
       )
 
       // 显示回滚原因
-      console.log('%c⚠️ 回滚原因:', 'color: #f59e0b; font-weight: bold')
+      console.log(`%c⚠️ ${this.t('label.rollbackReason')}`, 'color: #f59e0b; font-weight: bold')
       console.log(reason)
 
       // 显示指令信息
-      console.log('%c📋 指令信息:', 'color: #f59e0b; font-weight: bold')
+      console.log(`%c📋 ${this.t('label.instructionInfo')}`, 'color: #f59e0b; font-weight: bold')
       console.table({
         'Instruction ID': instruction.id,
         'Correlation ID': instruction.context.correlationId,
@@ -394,7 +440,7 @@ export class CPUConsole {
     if (!this.shouldPrint(instruction.type)) return
 
     if (this.level >= ConsoleLevel.VERBOSE) {
-      console.log(`%c  ⏳ ${this.formatTime()} 资源冲突，等待 ${waitTime}ms`, 'color: #f59e0b', {
+      console.log(`%c  ⏳ ${this.formatTime()} ${this.t('scheduler.conflictWait', { waitTime })}`, 'color: #f59e0b', {
         instructionId: instruction.id,
         conflictingWith,
       })
@@ -441,7 +487,7 @@ export class CPUConsole {
   private printPipelineStages(instruction: QueuedInstruction): void {
     const timestamps = instruction.timestamps
 
-    console.log('%c流水线阶段:', 'color: #666; font-weight: bold')
+    console.log(`%c${this.t('label.pipelineStages')}`, 'color: #666; font-weight: bold')
 
     // 打印各阶段之间的耗时
     const transitions = []
@@ -470,7 +516,7 @@ export class CPUConsole {
     if (timestamps.IF && timestamps.WB) {
       const total = timestamps.WB - timestamps.IF
       console.log(
-        `  %c总耗时: %c${total}ms`,
+        `  %c${this.t('label.totalDuration')} %c${total}ms`,
         'color: #666; font-weight: bold',
         'color: #10b981; font-weight: bold; font-size: 14px'
       )
@@ -478,7 +524,7 @@ export class CPUConsole {
 
     // 特殊标记
     if (instruction.optimisticSnapshot) {
-      console.log('  %c✓ 乐观更新', 'color: #8b5cf6')
+      console.log(`  %c✓ ${this.t('label.optimisticUpdate')}`, 'color: #8b5cf6')
     }
   }
 
@@ -486,7 +532,7 @@ export class CPUConsole {
    * 打印指令详情
    */
   private printInstructionDetails(instruction: QueuedInstruction): void {
-    console.log('%c详细信息:', 'color: #666; font-weight: bold')
+    console.log(`%c${this.t('label.details')}`, 'color: #666; font-weight: bold')
     console.table({
       'Instruction ID': instruction.id,
       'Correlation ID': instruction.context.correlationId,
@@ -498,10 +544,10 @@ export class CPUConsole {
     })
 
     if (this.level >= ConsoleLevel.DEBUG) {
-      console.log('%cPayload:', 'color: #666; font-weight: bold', instruction.payload)
+      console.log(`%c${this.t('label.payload')}`, 'color: #666; font-weight: bold', instruction.payload)
 
       if (instruction.result) {
-        console.log('%cResult:', 'color: #666; font-weight: bold', instruction.result)
+        console.log(`%c${this.t('label.backendResult')}`, 'color: #666; font-weight: bold', instruction.result)
       }
     }
   }
@@ -514,15 +560,15 @@ export class CPUConsole {
 
     // 根据错误类型给出建议
     if (error.message.includes('database is locked')) {
-      suggestions.push('后端数据库锁定，检查写入许可是否正确获取')
+      suggestions.push(this.t('suggest.dbLocked'))
     }
 
     if (error.message.includes('Network')) {
-      suggestions.push('网络错误，检查后端服务是否运行')
+      suggestions.push(this.t('suggest.network'))
     }
 
     if (error.message.includes('timeout')) {
-      suggestions.push('请求超时，考虑增加超时时间或优化后端性能')
+      suggestions.push(this.t('suggest.timeout'))
     }
 
     // 根据指令类型给出建议
@@ -532,11 +578,11 @@ export class CPUConsole {
         : 0
 
     if (duration > 1000) {
-      suggestions.push(`执行耗时 ${duration}ms，超过 1 秒，检查是否存在性能问题`)
+      suggestions.push(this.t('suggest.slowInstruction', { duration }))
     }
 
     if (suggestions.length > 0) {
-      console.log('%c💡 建议:', 'color: #f59e0b; font-weight: bold')
+      console.log(`%c💡 ${this.t('label.suggestions')}`, 'color: #f59e0b; font-weight: bold')
       suggestions.forEach((s) => {
         console.log(`  • ${s}`)
       })
@@ -559,7 +605,15 @@ export class CPUConsole {
    */
   private formatTime(): string {
     const now = new Date()
-    return now.toLocaleTimeString('zh-CN', {
+    const timeLocale =
+      this.locale === 'zh-CN'
+        ? 'zh-CN'
+        : this.locale === 'en'
+          ? 'en-GB'
+          : typeof navigator !== 'undefined' && (navigator.language || '').toLowerCase().startsWith('zh')
+            ? 'zh-CN'
+            : 'en-GB'
+    return now.toLocaleTimeString(timeLocale, {
       hour12: false,
       hour: '2-digit',
       minute: '2-digit',
@@ -602,23 +656,26 @@ export class CPUConsole {
   printStats(stats: { total: number; success: number; failed: number; avgLatency: number }): void {
     if (!this.enabled) return
 
-    console.group('%c📊 流水线统计', 'color: #3b82f6; font-weight: bold; font-size: 14px')
+    console.group(`%c📊 ${this.t('label.stats')}`, 'color: #3b82f6; font-weight: bold; font-size: 14px')
 
-    console.log(`  总指令数: %c${stats.total}`, 'color: #3b82f6; font-weight: bold')
+    console.log(`  ${this.t('stats.total')} %c${stats.total}`, 'color: #3b82f6; font-weight: bold')
 
     console.log(
-      `  成功: %c${stats.success} %c(${((stats.success / stats.total) * 100).toFixed(1)}%)`,
+      `  ${this.t('stats.success')} %c${stats.success} %c(${((stats.success / stats.total) * 100).toFixed(1)}%)`,
       'color: #10b981; font-weight: bold',
       'color: #666'
     )
 
     console.log(
-      `  失败: %c${stats.failed} %c(${((stats.failed / stats.total) * 100).toFixed(1)}%)`,
+      `  ${this.t('stats.failed')} %c${stats.failed} %c(${((stats.failed / stats.total) * 100).toFixed(1)}%)`,
       'color: #ef4444; font-weight: bold',
       'color: #666'
     )
 
-    console.log(`  平均延迟: %c${stats.avgLatency.toFixed(0)}ms`, 'color: #666; font-weight: bold')
+    console.log(
+      `  ${this.t('stats.avgLatency')} %c${stats.avgLatency.toFixed(0)}ms`,
+      'color: #666; font-weight: bold'
+    )
 
     console.groupEnd()
   }
