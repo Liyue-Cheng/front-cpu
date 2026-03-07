@@ -51,6 +51,19 @@ export interface InstructionContext {
 }
 
 /**
+ * dispatch 可选参数
+ */
+export interface DispatchOptions {
+  /** 指令标签（用于批量取消/筛选） */
+  tags?: string[]
+  /**
+   * 调用源信息（优先使用编译期注入）
+   * 未提供时会在运行时 fallback 到 Error.stack 解析
+   */
+  callSource?: CallSource
+}
+
+/**
  * WB阶段执行信息
  */
 export interface WriteBackExecution {

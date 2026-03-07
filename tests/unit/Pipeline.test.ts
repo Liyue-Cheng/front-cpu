@@ -9,6 +9,33 @@ import {
   registerISA,
   clearISA,
 } from "../../src";
+import { setLoggingProvider } from "../../src/logging/runtime";
+
+const noopEventCollector = {
+  onInstructionCreated: () => {},
+  onInstructionCommitted: () => {},
+  onInstructionCancelled: () => {},
+  onInstructionFailed: () => {},
+  onOptimisticApplied: () => {},
+  onOptimisticRolledBack: () => {},
+};
+
+const noopConsole = {
+  onInstructionCreated: () => {},
+  onInstructionSuccess: () => {},
+  onInstructionCancelled: () => {},
+  onInstructionFailure: () => {},
+  onOptimisticApplied: () => {},
+  onOptimisticRolledBack: () => {},
+};
+
+const noopLogger = {
+  getQuickStats: () => ({
+    totalCompleted: 0,
+    totalFailed: 0,
+    totalCancelled: 0,
+  }),
+};
 
 describe("Pipeline", () => {
   beforeEach(() => {
@@ -16,6 +43,12 @@ describe("Pipeline", () => {
     clearISA();
     setCorrelationIdGenerator({
       generate: () => `test-${Date.now()}-${Math.random()}`,
+    });
+    setLoggingProvider({
+      cpuEventCollector: noopEventCollector,
+      cpuConsole: noopConsole,
+      cpuLogger: noopLogger,
+      captureCallSource: () => undefined,
     });
   });
 
@@ -205,6 +238,100 @@ describe("Pipeline", () => {
 
       const finalStatus = pipeline.getStatus();
       expect(finalStatus.totalCompleted).toBe(5);
+    });
+  });
+
+  describe("Call Source", () => {
+    it("should prefer injected callSource and skip runtime capture", async () => {
+      registerISA({
+        "test.source": {
+          meta: {
+            description: "Source test",
+            category: "debug",
+            resourceIdentifier: () => ["source"],
+            priority: 5,
+          },
+          execute: async () => ({ ok: true }),
+        },
+      });
+
+      let runtimeCaptureCalls = 0;
+      let capturedFile = "";
+      const injectedSource = {
+        file: "src/views/Injected.ts",
+        line: 100,
+        column: 10,
+        raw: "compile-time",
+      };
+
+      setLoggingProvider({
+        cpuEventCollector: {
+          ...noopEventCollector,
+          onInstructionCreated: (instruction) => {
+            capturedFile = instruction.context.callSource?.file || "";
+          },
+        },
+        captureCallSource: () => {
+          runtimeCaptureCalls++;
+          return {
+            file: "runtime/fallback.ts",
+            line: 1,
+            column: 1,
+            raw: "runtime",
+          };
+        },
+      });
+
+      const pipeline = new Pipeline();
+      pipeline.start();
+      await pipeline.dispatch("test.source", {}, "user", { callSource: injectedSource });
+      pipeline.stop();
+
+      expect(runtimeCaptureCalls).toBe(0);
+      expect(capturedFile).toBe("src/views/Injected.ts");
+    });
+
+    it("should fallback to runtime capture when callSource is not injected", async () => {
+      registerISA({
+        "test.source.fallback": {
+          meta: {
+            description: "Source fallback test",
+            category: "debug",
+            resourceIdentifier: () => ["source-fallback"],
+            priority: 5,
+          },
+          execute: async () => ({ ok: true }),
+        },
+      });
+
+      let runtimeCaptureCalls = 0;
+      let capturedFile = "";
+
+      setLoggingProvider({
+        cpuEventCollector: {
+          ...noopEventCollector,
+          onInstructionCreated: (instruction) => {
+            capturedFile = instruction.context.callSource?.file || "";
+          },
+        },
+        captureCallSource: () => {
+          runtimeCaptureCalls++;
+          return {
+            file: "runtime/fallback.ts",
+            line: 2,
+            column: 3,
+            raw: "runtime",
+          };
+        },
+      });
+
+      const pipeline = new Pipeline();
+      pipeline.start();
+      await pipeline.dispatch("test.source.fallback", {});
+      pipeline.stop();
+
+      expect(runtimeCaptureCalls).toBe(1);
+      expect(capturedFile).toBe("runtime/fallback.ts");
     });
   });
 });

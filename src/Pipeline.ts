@@ -10,7 +10,7 @@ import { ExecuteStage } from './stages/EX'
 import { ResponseStage } from './stages/RES'
 import { WriteBackStage } from './stages/WB'
 import { cpuEventCollector, cpuConsole, captureCallSource } from './logging/runtime'
-import type { QueuedInstruction } from './types'
+import type { DispatchOptions, QueuedInstruction } from './types'
 import { InstructionStatus } from './types'
 import type { IReactiveState } from './interfaces'
 import { isInstructionCancelled, cancelInstruction } from './utils/InstructionCancellation'
@@ -121,7 +121,7 @@ export class Pipeline {
     type: string,
     payload: TPayload,
     source: 'user' | 'system' | 'test' = 'user',
-    options?: { tags?: string[] }
+    options?: DispatchOptions
   ): Promise<TResult> {
     return new Promise((resolve, reject) => {
       // 🔒 检查流水线是否在运行
@@ -134,8 +134,8 @@ export class Pipeline {
         return
       }
 
-      // 🔍 捕获调用源（跳过 1 层：Promise constructor）
-      const callSource = captureCallSource(1)
+      // 🔍 优先使用编译期注入来源，未注入时再 fallback 到运行时 stack 解析
+      const callSource = options?.callSource ?? captureCallSource(1)
 
       // IF: 获取指令
       const instruction = this.IF.fetchInstruction(type, payload, source, callSource, options?.tags)

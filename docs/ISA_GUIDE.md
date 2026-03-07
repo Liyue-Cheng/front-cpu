@@ -58,3 +58,6 @@ registerResourceStrategies([{ pattern: "search:*", strategy: "latest" }]);
 ```
 
 
+
+
+

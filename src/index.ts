@@ -12,6 +12,7 @@ export type { PipelineStatus, PipelineConfig } from './Pipeline'
 export type {
   QueuedInstruction,
   InstructionContext,
+  DispatchOptions,
   InstructionStatus,
   PipelineStage,
   WriteBackExecution,

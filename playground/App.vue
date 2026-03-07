@@ -33,12 +33,13 @@
 
 <script setup lang="ts">
 import { ref, computed } from "vue";
-import { BookOpen, Cpu, GitBranch, Search, Tags } from "lucide-vue-next";
+import { Activity, BookOpen, Cpu, GitBranch, Search, Tags } from "lucide-vue-next";
 import PipelineDebug from "./views/PipelineDebug.vue";
 import SchedulingStrategyTest from "./views/SchedulingStrategyTest.vue";
 import SearchDemo from "./views/SearchDemo.vue";
 import TagsAndCancelDemo from "./views/TagsAndCancelDemo.vue";
 import ReadWriteLockDemo from "./views/ReadWriteLockDemo.vue";
+import LoadingStateDemo from "./views/LoadingStateDemo.vue";
 
 // 导航项
 const navItems = [
@@ -71,6 +72,12 @@ const navItems = [
     label: "Read/Write Lock",
     icon: BookOpen,
     component: ReadWriteLockDemo,
+  },
+  {
+    id: "loading-state",
+    label: "No isLoading/isError",
+    icon: Activity,
+    component: LoadingStateDemo,
   },
 ];
 
