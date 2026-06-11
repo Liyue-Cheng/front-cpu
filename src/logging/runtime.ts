@@ -19,8 +19,12 @@ export interface CPUEventCollectorLike {
     matchedISRs: string[],
     info?: { correlationId?: string; resourceIds?: string[] }
   ) => void
-  /** 中断：ISR 侧去重命中（CPUEventType.INTERRUPT_DEDUPLICATED，由 EchoSuppressor 桥接） */
-  onInterruptDeduplicated?: (channel: 'correlationId' | 'resourceId', key: string) => void
+  /**
+   * 中断：ISR 侧去重命中（CPUEventType.INTERRUPT_DEDUPLICATED）。
+   * 去重是 ISR 的业务逻辑，命中后**自愿上报**此事件做观测；
+   * channel 由 ISR 自定（如 'correlationId'、'state-hash'）。
+   */
+  onInterruptDeduplicated?: (channel: string, key: string) => void
   onOptimisticApplied: (
     instructionId: string,
     instructionType: string,
@@ -58,8 +62,8 @@ export interface CPUConsoleLike {
     matchedISRs: string[],
     info?: { correlationId?: string; resourceIds?: string[] }
   ) => void
-  /** 中断：回声去重命中（NORMAL 级别） */
-  onInterruptDeduplicated?: (channel: 'correlationId' | 'resourceId', key: string) => void
+  /** 中断：回声去重命中（NORMAL 级别；由 ISR 的业务逻辑去重自愿上报） */
+  onInterruptDeduplicated?: (channel: string, key: string) => void
 }
 
 export interface CPULoggerLike {

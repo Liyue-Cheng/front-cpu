@@ -352,7 +352,8 @@ export class CPULogger {
     totalDispatched: number
     totalSpurious: number
     totalDeduplicated: number
-    dedupByChannel: { correlationId: number; resourceId: number }
+    /** 按 ISR 自报的去重通道统计（channel 是业务自定义字符串） */
+    dedupByChannel: Record<string, number>
     byInterruptType: Record<
       string,
       { count: number; spurious: number; matchedISRs: string[] }
@@ -385,10 +386,10 @@ export class CPULogger {
       }
     }
 
-    const dedupByChannel = { correlationId: 0, resourceId: 0 }
+    const dedupByChannel: Record<string, number> = {}
     for (const event of deduplicated) {
-      const channel = event.payload.channel as 'correlationId' | 'resourceId'
-      dedupByChannel[channel]++
+      const channel = String(event.payload.channel)
+      dedupByChannel[channel] = (dedupByChannel[channel] || 0) + 1
     }
 
     // 同名 ISR 取最后一次注册（同名替换语义）

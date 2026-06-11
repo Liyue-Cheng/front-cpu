@@ -2,7 +2,8 @@
  * InterruptController —— 中断控制器
  *
  * Pipeline 实例级组件（每个 Pipeline 一份，不是全局单例）。
- * 职责只有路由，不做去重（去重是 ISR 内的业务逻辑，见 EchoSuppressor）：
+ * 职责只有路由，不做去重——去重是 ISR 内项目特定的业务逻辑（用确定性判据，
+ * 如服务端回传的 correlationId 精确匹配、与内存状态的内容比对）：
  *
  * - register：应用注册中断服务程序（ISR），声明处理哪些中断类型；
  * - raise：外部事件源（SSE 接收点、文件监视器等）主动递交中断，

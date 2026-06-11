@@ -2,7 +2,7 @@
  * Interrupt System Unit Tests
  *
  * 覆盖：注册表、raise 路由、微任务分发语义、错误隔离、
- * CompletionNotice 三终态、EchoSuppressor 双通道去重、
+ * CompletionNotice 三终态、
  * resolver 泄漏修复回归、双 Pipeline 实例隔离。
  */
 
@@ -12,7 +12,6 @@ import {
   setCorrelationIdGenerator,
   registerISA,
   clearISA,
-  EchoSuppressor,
   InterruptController,
 } from "../../src";
 import type { CompletionNotice, InterruptEvent } from "../../src";
@@ -597,59 +596,6 @@ describe("CompletionNotice", () => {
   });
 });
 
-describe("EchoSuppressor", () => {
-  it("correlationId channel: hit consumes the entry", () => {
-    const suppressor = new EchoSuppressor();
-    suppressor.remember({ correlationId: "c1", resourceIds: [] });
-
-    expect(suppressor.isEcho({ correlationId: "c1" })).toBe(true);
-    expect(suppressor.isEcho({ correlationId: "c1" })).toBe(false);
-  });
-
-  it("resourceId channel: hit does not consume within TTL", () => {
-    const suppressor = new EchoSuppressor();
-    suppressor.remember({ correlationId: undefined, resourceIds: ["doc:a.md"] });
-
-    expect(suppressor.isEcho({ resourceIds: ["doc:a.md"] })).toBe(true);
-    expect(suppressor.isEcho({ resourceIds: ["doc:a.md"] })).toBe(true);
-    expect(suppressor.isEcho({ resourceIds: ["doc:other.md"] })).toBe(false);
-  });
-
-  it("entries expire after TTL (injected clock)", () => {
-    let now = 1000;
-    const suppressor = new EchoSuppressor({ ttlMs: 500, now: () => now });
-    suppressor.remember({ correlationId: "c1", resourceIds: ["r1"] });
-
-    now = 1400;
-    expect(suppressor.isEcho({ resourceIds: ["r1"] })).toBe(true);
-
-    now = 1600;
-    expect(suppressor.isEcho({ correlationId: "c1" })).toBe(false);
-    expect(suppressor.isEcho({ resourceIds: ["r1"] })).toBe(false);
-    expect(suppressor.size()).toBe(0);
-  });
-
-  it("size() and clear()", () => {
-    const suppressor = new EchoSuppressor();
-    suppressor.remember({ correlationId: "c1", resourceIds: ["r1", "r2"] });
-    expect(suppressor.size()).toBe(3);
-    suppressor.clear();
-    expect(suppressor.size()).toBe(0);
-  });
-
-  it("onSuppressed reports channel and key", () => {
-    const onSuppressed = vi.fn();
-    const suppressor = new EchoSuppressor({ onSuppressed });
-    suppressor.remember({ correlationId: "c1", resourceIds: ["r1"] });
-
-    suppressor.isEcho({ correlationId: "c1" });
-    suppressor.isEcho({ resourceIds: ["r1"] });
-
-    expect(onSuppressed).toHaveBeenNthCalledWith(1, "correlationId", "c1");
-    expect(onSuppressed).toHaveBeenNthCalledWith(2, "resourceId", "r1");
-  });
-});
-
 describe("Resolver leak regression", () => {
   it("WB throwing: promise rejects, resolvers cleared, locks released, notice still emitted", async () => {
     registerISA({
@@ -811,7 +757,7 @@ describe("Interrupt logging", () => {
     expect(analysis.totalDispatched).toBe(2);
     expect(analysis.totalSpurious).toBe(1);
     expect(analysis.totalDeduplicated).toBe(1);
-    expect(analysis.dedupByChannel).toEqual({ correlationId: 1, resourceId: 0 });
+    expect(analysis.dedupByChannel).toEqual({ correlationId: 1 });
     expect(analysis.byInterruptType["fs.doc.changed"]).toEqual({
       count: 1,
       spurious: 0,

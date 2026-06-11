@@ -445,18 +445,17 @@ export class CPUEventCollector {
   }
 
   /**
-   * 便捷方法：ISR 侧回声去重命中（由 EchoSuppressor 桥接）
+   * 便捷方法：ISR 侧回声去重命中。
+   * 去重是 ISR 的业务逻辑，命中后自愿上报；channel 由 ISR 自定
+   * （如 'correlationId'、'state-hash'）。
    */
-  onInterruptDeduplicated(channel: 'correlationId' | 'resourceId', key: string): void {
+  onInterruptDeduplicated(channel: string, key: string): void {
     this.emit({
       eventType: CPUEventType.INTERRUPT_DEDUPLICATED,
       correlationId: channel === 'correlationId' ? key : undefined,
       pipelineStage: PipelineStage.INT,
       payload: { channel, key },
-      metadata: {
-        ...(channel === 'resourceId' && { resourceIds: [key] }),
-        tags: ['interrupt', 'deduplicated'],
-      },
+      metadata: { tags: ['interrupt', 'deduplicated'] },
     })
   }
 

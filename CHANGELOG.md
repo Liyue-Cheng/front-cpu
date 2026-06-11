@@ -1,3 +1,25 @@
+## 0.3.0
+
+### Breaking
+
+- **Removed `EchoSuppressor` / `createLoggedEchoSuppressor`.** Deduplication is
+  ISR-side business logic by design, and it must use exact criteria — the
+  resourceId+TTL channel was a time-window heuristic with a silent
+  false-positive window, contradicting that principle. See the README for
+  exact dedup patterns (correlationId table / state comparison).
+- `onInterruptDeduplicated(channel)` widened from a fixed union to `string`
+  (ISRs report their own channel names, e.g. 'state-compare');
+  `analyzeInterrupts().dedupByChannel` is now `Record<string, number>`.
+
+### Added
+
+- **Registered executors** — declarative instructions for any transport:
+  `registerExecutor(name, fn)` / `PipelineConfig.executors` (instance-first,
+  global-fallback); instructions declare `executor: 'name'` + `config`
+  (opaque to the library). Execution bodies are one-of-three with precedence
+  `executor > request > execute`; `request` is conceptually the built-in HTTP
+  executor.
+
 ## 0.2.0
 
 ### Breaking / behavior changes

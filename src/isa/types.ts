@@ -124,11 +124,22 @@ export interface InstructionDefinition<TPayload = any, TResult = any> {
   // ==================== 声明式配置（推荐，80% 场景） ====================
 
   /**
-   * HTTP 请求配置
+   * 使用已注册的 executor 执行（registerExecutor / PipelineConfig.executors）。
+   * 任意 transport（IPC、WebSocket、…）都能拿到与 request 同级的声明式体验。
+   *
+   * 三选一，优先级：executor > request > execute。
+   */
+  executor?: string;
+
+  /**
+   * executor 专属配置，库不解释、原样透传——结构由对应 executor 定义。
+   */
+  config?: unknown;
+
+  /**
+   * HTTP 请求配置（概念上是内置的 HTTP executor）
    * - 单个请求：RequestConfig
    * - 多个请求：MultiRequestConfig（支持并发/串行）
-   *
-   * 与 `execute` 互斥，优先使用 `request`
    */
   request?: RequestConfig<TPayload> | MultiRequestConfig<TPayload>;
 

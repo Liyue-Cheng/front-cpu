@@ -20,6 +20,7 @@ import { InterruptController } from './interrupt/InterruptController'
 import { buildCompletionNotice } from './interrupt/completion'
 import { PipelineDeps, buildStrategyRegistry } from './deps'
 import type { PipelineLoggingOverride } from './deps'
+import type { ExecutorFn } from './executors'
 
 export interface PipelineStatus {
   ifBufferSize: number
@@ -50,6 +51,8 @@ export interface PipelineConfig {
   correlationIdGenerator?: ICorrelationIdGenerator
   /** 实例级 HTTP 客户端 */
   httpClient?: IHttpClient
+  /** 实例级 executor 注册（声明式执行的可插拔 transport） */
+  executors?: Record<string, ExecutorFn>
   /** 实例级 logging 覆盖（collector / console / captureCallSource 三槽） */
   logging?: PipelineLoggingOverride
 }
@@ -151,6 +154,7 @@ export class Pipeline {
       resourceStrategies: buildStrategyRegistry(config.resourceStrategies),
       correlationIdGenerator: config.correlationIdGenerator,
       httpClient: config.httpClient,
+      executors: config.executors,
       logging: config.logging,
     })
 

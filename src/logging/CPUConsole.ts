@@ -580,9 +580,9 @@ export class CPUConsole {
   }
 
   /**
-   * 回声去重命中（NORMAL 级别）
+   * 回声去重命中（NORMAL 级别；由 ISR 的业务逻辑去重自愿上报）
    */
-  onInterruptDeduplicated(channel: 'correlationId' | 'resourceId', key: string): void {
+  onInterruptDeduplicated(channel: string, key: string): void {
     if (!this.enabled || this.level < ConsoleLevel.NORMAL) return
 
     console.log(

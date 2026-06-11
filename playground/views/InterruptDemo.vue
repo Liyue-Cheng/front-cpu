@@ -11,11 +11,12 @@
     <div class="info-card">
       <h3>💡 两条写入路径，一条事件链路</h3>
       <p>
-        两个按钮都往同一个本地文件追加一行，监视器都会检测到、都会 raise 中断。区别在 ISR 侧：
-        <strong>走流水线的写入</strong>在指令完成时收到 CompletionNotice，把资源
-        <code>doc:demo.txt</code> 登记进 EchoSuppressor（TTL 5s）——监视器报回来的回声被识别、跳过；
-        <strong>绕过流水线的写入</strong>没有登记，事件被当作真正的外部修改，由 ISR 执行同步操作（更新下方回显）。
-        注意资源通道是时间窗口启发式：内部写入后 5 秒内的同文件事件都会被当作回声——这正是真实场景里的权衡。
+        两个按钮都往同一个本地文件追加一行，监视器都会检测到、都会 raise 中断。区别在 ISR 侧——
+        去重不在控制器里、库也不提供去重工具，它是 ISR 内的<strong>业务逻辑</strong>，零启发式：
+        <strong>走流水线的写入</strong>在 dispatch 之前先更新本机状态（编辑器即真相源），
+        回声事件到达时 ISR 比对"盘上内容"与"本机状态"，一致 = 无信息增量，跳过；
+        <strong>绕过流水线的写入</strong>没有更新本机状态，比对不一致 = 真正的外部修改，由 ISR 同步进回显。
+        确定性比对没有 TTL、没有误判窗口，也没有"登记是否赶在事件之前"的时序竞争。
       </p>
     </div>
 
@@ -101,7 +102,6 @@ import {
   Pipeline,
   setCorrelationIdGenerator,
   registerISA,
-  EchoSuppressor,
   cpuEventCollector,
   cpuConsole,
   type CompletionNotice,
@@ -138,28 +138,21 @@ async function refreshContent() {
 }
 
 // ---------- ISR 定义 ----------
-// TTL 故意调短到 5s：内部写入 5 秒后的同文件事件不再被当作回声
-const echo = new EchoSuppressor({
-  ttlMs: 5000,
-  onSuppressed: (channel, key) => {
-    log("EchoSuppressor", `回声命中 [${channel}] ${key} —— 本机操作的回声，跳过处理`, "suppressed");
-    // 同步进 CPU 日志系统（INTERRUPT_DEDUPLICATED 事件 + 浏览器控制台）
-    cpuEventCollector.onInterruptDeduplicated(channel, key);
-    cpuConsole.onInterruptDeduplicated(channel, key);
-  },
-});
+// 去重是 ISR 内的业务逻辑，零启发式：比对"盘上内容"与"本机已知状态"。
+// 本机写入在 dispatch 前先更新本机状态（编辑器即真相源），所以没有登记步骤、
+// 没有时序竞争——事件无论先到后到，比对结果都正确。
 
 const isrDefs: Record<
   string,
   { events: string; instructions?: string; desc: string; make: () => void }
 > = {
-  "doc-store (带去重)": {
+  "doc-store (状态比对去重)": {
     events: "fs.doc.*",
     instructions: "demo.*",
-    desc: "登记本机操作；回声跳过，外部修改才执行同步（更新回显）",
+    desc: "盘上内容 = 本机状态 → 无信息增量跳过；不一致才是真正的外部修改",
     make: () =>
       pipeline.interrupts.register({
-        name: "doc-store (带去重)",
+        name: "doc-store (状态比对去重)",
         events: "fs.doc.*",
         instructions: "demo.*",
         onCompletion: (notice) => {
@@ -169,14 +162,16 @@ const isrDefs: Record<
             `完成通知: ${notice.instructionType} → ${notice.status} (res=[${notice.resourceIds}])`,
             "notice"
           );
-          if (notice.status === "committed") {
-            echo.remember(notice);
-            log("doc-store", "已登记进去重表 (resourceId 通道, TTL 5s)", "info");
-          }
         },
         onInterrupt: (event) => {
-          if (echo.isEcho(event)) return; // 命中日志由 onSuppressed 打
           const data = event.data as { content: string };
+          if (data.content === fileContent.value) {
+            // 业务逻辑去重命中：确定性比对，无 TTL、无误判窗口
+            log("doc-store", "盘上内容与本机状态一致——无信息增量，跳过（业务逻辑去重）", "suppressed");
+            cpuEventCollector.onInterruptDeduplicated("state-compare", "demo.txt");
+            cpuConsole.onInterruptDeduplicated("state-compare", "demo.txt");
+            return;
+          }
           fileContent.value = data.content;
           lastUpdateSource.value = "外部修改 → 中断服务程序同步";
           log("doc-store", "外部修改！执行中断处理：把文件内容同步进界面", "handled");
@@ -247,14 +242,17 @@ function toggleISR(name: string) {
 // ---------- 两条写入路径 ----------
 async function appendViaInstruction() {
   const text = `[内部] 第 ${++internalCounter} 次指令写入 @ ${new Date().toLocaleTimeString("en-GB")}`;
-  log("dispatch", `dispatch demo.appendDoc → 流水线 → 写盘`, "info");
+  // 🔑 本机状态先行（编辑器即真相源）：在 dispatch 之前更新状态，
+  // 之后无论回声事件先到后到，状态比对都正确——没有登记步骤就没有竞争
+  fileContent.value = fileContent.value + text + "\n";
+  lastUpdateSource.value = "本机指令写入（状态先行，写盘随后）";
+  log("dispatch", "本机状态已更新 → dispatch demo.appendDoc → 流水线 → 写盘", "info");
   try {
     await pipeline.dispatch("demo.appendDoc", { text });
-    await refreshContent();
-    lastUpdateSource.value = "本机指令写入（dispatch resolve 后自行刷新）";
-    log("dispatch", "promise 已 resolve，本机已更新回显——接下来监视器的回声应被去重", "info");
+    log("dispatch", "promise 已 resolve——监视器的回声到达时与本机状态比对应一致", "info");
   } catch (err) {
-    log("dispatch", `promise 被 reject: ${(err as Error).message}`, "error");
+    log("dispatch", `promise 被 reject: ${(err as Error).message}，回读磁盘纠正本机状态`, "error");
+    await refreshContent(); // 写盘失败时本机状态与磁盘分叉，回读纠正
   }
 }
 

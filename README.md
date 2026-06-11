@@ -207,6 +207,36 @@ function completeTask(id: string) {
 }
 ```
 
+### Pluggable executors: declarative instructions for any transport (v0.3.0)
+
+`request` is HTTP-shaped; apps that don't speak HTTP (Electron IPC, WebSocket
+RPC, ...) register their own executor and get the same declarative experience:
+
+```typescript
+import { registerExecutor } from 'front-cpu'
+
+// register once (or inject per instance via PipelineConfig.executors)
+registerExecutor('ipc', (config: { channel: string }, payload, _ctx, signal) =>
+  ipcRenderer.invoke(config.channel, payload)   // pass `signal` through where supported
+)
+
+// instructions declare which executor to use; `config` is opaque to the library
+registerISA({
+  'doc.save': {
+    meta: {
+      resourceIdentifier: (p) => [`doc:${p.path}`],
+      schedulingStrategy: 'serial',
+    },
+    executor: 'ipc',
+    config: { channel: 'doc/save' },
+  },
+})
+```
+
+Execution bodies are one-of-three with precedence `executor > request > execute`;
+`request` is conceptually the built-in HTTP executor, and `execute` remains the
+inline escape hatch.
+
 ---
 
 ## Scheduling Strategies
@@ -295,30 +325,32 @@ eventSource.onmessage = (msg) => {
   })
 }
 
-// 2. Application (store) — register an ISR, with optional echo dedup
-import { EchoSuppressor } from 'front-cpu'
-
-const echo = new EchoSuppressor({ ttlMs: 30_000 })
+// 2. Application (store) — register an ISR; dedup is YOUR business logic
+const seenIds = new Set<string>()
 pipeline.interrupts.register({
   name: 'task-store',
   events: 'sse.task.*',                 // which interrupts this ISR handles
   instructions: 'task.*',               // opt-in: completion notices for these instructions
   onCompletion: (notice) => {
-    if (notice.status === 'committed') echo.remember(notice)
+    if (notice.status === 'committed') seenIds.add(notice.correlationId)
   },
   onInterrupt: (event) => {
-    if (echo.isEcho(event)) return      // echo of a local operation — skip
+    if (event.correlationId && seenIds.delete(event.correlationId)) return // exact local echo
     pipeline.dispatch('task.sync', event.data)
   },
 })
 ```
 
-Deduplication is **not** built into the controller — it is project-specific
-business logic that lives inside your ISR. `EchoSuppressor` is an optional
-helper: two channels (exact `correlationId` match, consumed on hit; `resourceId`
-match within a TTL window, for sources like file watchers that carry no
-correlation id). ISRs run in microtasks with error isolation: one throwing ISR
-never affects the others, nor the event source.
+Deduplication is **not** built into the controller, and the library ships
+**no dedup helpers** — it is project-specific business logic inside your ISR,
+and it should use **exact criteria, never heuristics** (time-window guessing
+fails silently). Every project has its own exact test: with a server that
+echoes correlation ids, use an exact-match table (above); for sources that
+carry no identity (file watchers), compare the event content against your
+in-memory state — local writes update the state *before* dispatching, so there
+is no registration step and no race: equal content means no new information,
+skip. ISRs run in microtasks with error isolation: one throwing ISR never
+affects the others, nor the event source.
 
 ---
 
@@ -448,8 +480,11 @@ registerISA({
       schedulingStrategy?: 'out-of-order' | 'serial' | 'latest' | 'read-write',
     },
 
-    request?: { method, url, body },        // declarative HTTP (mutually exclusive with execute)
-    execute?: (payload, context) => any,    // custom logic (cancellation is cooperative)
+    executor?: string,                      // name of a registered executor (declarative, any transport)
+    config?: unknown,                       // executor-specific config, opaque to the library
+    request?: { method, url, body },        // the built-in HTTP executor
+    execute?: (payload, context) => any,    // inline escape hatch (cancellation is cooperative)
+    // one-of-three, precedence: executor > request > execute
 
     validate?: (payload, context) => Promise<boolean>,
     optimistic?: { enabled, apply, rollback },

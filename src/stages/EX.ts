@@ -67,8 +67,24 @@ export class ExecuteStage {
       let result: unknown
 
       // 🔥 根据指令配置的超时时间创建执行 Promise
+      // 执行体三选一，优先级：executor > request > execute
       const executePromise = (async () => {
-        if (isa.request) {
+        if (isa.executor) {
+          // 声明式执行 - 使用已注册的 executor（任意 transport）
+          const executorFn = this.deps.getExecutor(isa.executor)
+          if (!executorFn) {
+            throw new Error(
+              `未注册的 executor: "${isa.executor}"（指令 ${instruction.type}）——` +
+                `先调用 registerExecutor() 或通过 PipelineConfig.executors 注入`
+            )
+          }
+          return await executorFn(
+            isa.config,
+            instruction.payload,
+            instruction.context,
+            instruction.abortController?.signal
+          )
+        } else if (isa.request) {
           // 声明式请求 - 传递 AbortSignal 与实例级 HTTP 客户端
           return await executeRequest(
             isa.request,
@@ -85,7 +101,7 @@ export class ExecuteStage {
           }
           return await isa.execute(instruction.payload, contextWithInstruction)
         } else {
-          throw new Error(`指令 ${instruction.type} 既没有 request 也没有 execute`)
+          throw new Error(`指令 ${instruction.type} 没有 executor / request / execute 任何执行体`)
         }
       })()
 

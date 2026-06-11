@@ -48,14 +48,17 @@ export { ResourceStrategyRegistry } from './scheduling/ResourceStrategyRegistry'
 // 实例级依赖（实例优先、全局兜底）
 export type { PipelineLoggingOverride, PipelineDepsConfig } from './deps'
 
-// 中断系统
-export { InterruptController, EchoSuppressor, createLoggedEchoSuppressor } from './interrupt'
+// Executor 注册（声明式执行的可插拔 transport）
+export { registerExecutor, clearExecutors } from './executors'
+export type { ExecutorFn } from './executors'
+
+// 中断系统（去重是 ISR 侧业务逻辑，库不提供去重工具）
+export { InterruptController } from './interrupt'
 export type {
   InterruptEvent,
   ISRRegistration,
   CompletionNotice,
   CompletionStatus,
-  EchoSuppressorOptions,
 } from './interrupt'
 
 // 依赖注入

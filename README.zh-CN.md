@@ -188,6 +188,35 @@ function completeTask(id: string) {
 }
 ```
 
+### 可插拔 executor：任意 transport 的声明式指令（v0.3.0）
+
+`request` 是 HTTP 形状的；不打 HTTP 的应用（Electron IPC、WebSocket RPC、…）
+注册自己的 executor，就能拿到同级的声明式体验：
+
+```typescript
+import { registerExecutor } from 'front-cpu'
+
+// 注册一次（或 PipelineConfig.executors 按实例注入）
+registerExecutor('ipc', (config: { channel: string }, payload, _ctx, signal) =>
+  ipcRenderer.invoke(config.channel, payload)   // signal 可透传给支持取消的调用
+)
+
+// 指令声明用哪个 executor；config 由 executor 自行解释，库只透传
+registerISA({
+  'doc.save': {
+    meta: {
+      resourceIdentifier: (p) => [`doc:${p.path}`],
+      schedulingStrategy: 'serial',
+    },
+    executor: 'ipc',
+    config: { channel: 'doc/save' },
+  },
+})
+```
+
+执行体三选一，优先级 `executor > request > execute`；`request` 概念上就是内置的
+HTTP executor，`execute` 仍是内联逃生舱。
+
 ---
 
 ## 调度策略
@@ -266,28 +295,28 @@ eventSource.onmessage = (msg) => {
   })
 }
 
-// 2. 应用（store）—— 注册 ISR，可选接回声去重
-import { EchoSuppressor } from 'front-cpu'
-
-const echo = new EchoSuppressor({ ttlMs: 30_000 })
+// 2. 应用（store）—— 注册 ISR；去重是你的业务逻辑
+const seenIds = new Set<string>()
 pipeline.interrupts.register({
   name: 'task-store',
   events: 'sse.task.*',                 // 本 ISR 处理哪些中断
   instructions: 'task.*',               // opt-in：关心哪些指令的完成通知
   onCompletion: (notice) => {
-    if (notice.status === 'committed') echo.remember(notice)
+    if (notice.status === 'committed') seenIds.add(notice.correlationId)
   },
   onInterrupt: (event) => {
-    if (echo.isEcho(event)) return      // 本机操作的回声，跳过
+    if (event.correlationId && seenIds.delete(event.correlationId)) return // 本机回声，精确命中
     pipeline.dispatch('task.sync', event.data)
   },
 })
 ```
 
-去重**不**内置在控制器里——它是 ISR 内项目特定的业务逻辑。`EchoSuppressor`
-是可选工具：双通道（correlationId 精确匹配、命中即消费；resourceId 在 TTL
-窗口内匹配，适合文件监视器这类不携带关联 ID 的事件源）。ISR 在微任务中执行
-并做错误隔离：一个 ISR 抛错不影响其他 ISR，也不影响事件源。
+去重**不**内置在控制器里，库也**不提供任何去重工具**——它是 ISR 内项目特定的
+业务逻辑，而且应该用**确定性判据，不用启发式**（时间窗口猜测有静默误判）。
+每个项目都有自己的精确判据：服务端回传 correlationId 的场景用精确匹配表（如上）；
+文件监视器这类事件不带关联 ID 的场景，比对"事件内容 vs 本机内存状态"——本机写入
+前状态已先行更新，所以没有登记步骤、没有时序竞争，一致即无信息增量、跳过。
+ISR 在微任务中执行并做错误隔离：一个 ISR 抛错不影响其他 ISR，也不影响事件源。
 
 ---
 
@@ -412,8 +441,11 @@ registerISA({
       schedulingStrategy?: 'out-of-order' | 'serial' | 'latest' | 'read-write',
     },
 
-    request?: { method, url, body },        // 声明式 HTTP（与 execute 互斥）
-    execute?: (payload, context) => any,    // 自定义逻辑（取消是协作式的）
+    executor?: string,                      // 已注册 executor 的名字（声明式，任意 transport）
+    config?: unknown,                       // executor 专属配置，库不解释只透传
+    request?: { method, url, body },        // 内置 HTTP executor
+    execute?: (payload, context) => any,    // 内联逃生舱（取消是协作式的）
+    // 三选一，优先级 executor > request > execute
 
     validate?: (payload, context) => Promise<boolean>,
     optimistic?: { enabled, apply, rollback },

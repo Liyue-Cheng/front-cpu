@@ -20,6 +20,8 @@ import { cpuEventCollector, cpuConsole, captureCallSource } from './logging/runt
 import type { CPUEventCollectorLike, CPUConsoleLike } from './logging/runtime'
 import { getGlobalHttpClient } from './utils/request'
 import { getGlobalCorrelationIdGenerator } from './globals'
+import { getGlobalExecutor } from './executors'
+import type { ExecutorFn } from './executors'
 import type { ISADefinition } from './isa/types'
 import type { ResourceStrategyConfig } from './scheduling/types'
 import type { IHttpClient, ICorrelationIdGenerator } from './interfaces'
@@ -39,6 +41,7 @@ export interface PipelineDepsConfig {
   resourceStrategies?: ResourceStrategyRegistry
   correlationIdGenerator?: ICorrelationIdGenerator
   httpClient?: IHttpClient
+  executors?: Record<string, ExecutorFn>
   logging?: PipelineLoggingOverride
 }
 
@@ -75,6 +78,10 @@ export class PipelineDeps {
 
   get httpClient(): IHttpClient | null {
     return this.cfg.httpClient ?? getGlobalHttpClient()
+  }
+
+  getExecutor(name: string): ExecutorFn | undefined {
+    return this.cfg.executors?.[name] ?? getGlobalExecutor(name)
   }
 
   /** 实例配置 ?? 当前全局 live binding（不可在构造时快照） */
