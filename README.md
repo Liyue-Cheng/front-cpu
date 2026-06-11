@@ -1,140 +1,112 @@
 # FrontCPU
 
+> A declarative execution engine for frontend side effects: **declare resources, get concurrency for free.**
+>
+> Every side effect is a registered instruction that declares which resources it
+> touches. Everything else — parallel vs. queued, cancelling stale requests,
+> reader-writer locks, full lifecycle tracing — is derived by a five-stage pipeline.
+
+```typescript
+registerISA({
+  'task.update': {
+    meta: { resourceIdentifier: (p) => [`task:${p.id}`] },  // declare resources
+    request: { method: 'PUT', url: (p) => `/api/tasks/${p.id}` },
+    commit: async (result) => { store.tasks[result.id] = result },
+  },
+})
+
+pipeline.dispatch('task.update', { id: 1, data })  // the scheduler takes it from here
+```
+
+---
+
 ## The Async Nightmare in Frontend
 
 Every frontend developer has been through this:
 
-**Console.log Hell**
 ```javascript
-// Your code is littered with these
 console.log('starting request...')
-console.log('params:', params)
-console.log('response:', response)
 console.log('did this run?')
 console.log('why didnt this run???')
 console.log('fuck')
 ```
 
-**Race Conditions**
-```javascript
-// User rapidly switches tabs
-fetchTabData('tab1')  // Request sent, takes 500ms
-fetchTabData('tab2')  // Request sent, takes 200ms
-fetchTabData('tab3')  // Request sent, takes 300ms
-// Result: tab2 returns first, then tab3, finally tab1
-// User sees tab1 data, but they clicked tab3
-```
+**Race conditions** — the user switches tabs quickly, three requests return out of
+order, and the UI shows whichever came back first instead of what was clicked last.
+**Write reordering** — whether `updateUser(Alice)` or `updateUser(Bob)` reaches the
+server first is up to the network's mood.
+**Zero observability** — did the request even fire? Where is it stuck? Did the
+optimistic update roll back? How do you reproduce this bug?
 
-**Request Chaos**
-```javascript
-// Simultaneous updates to the same resource
-updateUser({ id: 1, name: 'Alice' })  // Request A
-updateUser({ id: 1, name: 'Bob' })    // Request B
-// Request B reaches server first, then A
-// Database has 'Alice', but user expects 'Bob'
-```
+The ecosystem answers these piecemeal: TanStack Query for read caching, `takeLatest`
+for search races, p-queue for serialization, hand-rolled AbortController wiring for
+cancellation. One library per problem, one mental model per library.
 
-**Zero Observability**
-- Did the request even fire?
-- Where is it stuck?
-- Why is this request slower than that one?
-- Did the optimistic update roll back?
-- How do I even reproduce this bug?
+**FrontCPU's answer: these are all the same problem — data-dependency scheduling.
+And CPUs solved it decades ago.**
+
+A modern CPU doesn't execute instructions one by one: it analyzes dependencies,
+runs independent operations in parallel, queues conflicting ones, and tracks every
+instruction's state. Your frontend should do the same.
 
 ---
 
-## The Solution: Think Like a CPU
+## Three Core Values
 
-Modern CPUs don't execute instructions one by one. They:
-- Analyze dependencies between instructions
-- Execute independent operations in parallel
-- Queue conflicting operations automatically
-- Track every instruction's state throughout its lifecycle
+### 1. Declarative concurrency — races aren't avoided by being careful; they're declared away
 
-**Your frontend should do the same.**
+Each instruction declares which resources it touches via `resourceIdentifier`;
+the scheduler derives execution order from that. Four strategies cover everything
+(see [Scheduling Strategies](#scheduling-strategies)):
 
-FrontCPU brings real CPU out-of-order execution architecture to the frontend:
-- Automatic resource conflict detection
-- Automatic parallel vs. serial execution decisions
-- Complete lifecycle tracking for every operation
-- **World-class debugging with zero code**
+| Strategy | Behavior | Typical use |
+|----------|----------|-------------|
+| `out-of-order` (default) | concurrent unless conflicting | independent reads/writes |
+| `serial` | strict queue per resource | consecutive writes to one entity |
+| `latest` | auto-cancel stale instructions | search boxes, autosave |
+| `read-write` | shared reads, exclusive writes | read-heavy workloads |
 
----
+You stop writing debounce/lock/cancel-the-previous-request code — you declare data
+dependencies and the engine derives the execution plan.
 
-## Debugging: Before vs. After
+### 2. The ISA central registry — a structural device for high cohesion, low coupling
 
-### Before: Console.log Hell
+Every side effect is a **named instruction** in one registry:
 
-```javascript
-async function updateTask(id, data) {
-  console.log('[updateTask] start', { id, data })
-  try {
-    console.log('[updateTask] sending request...')
-    const response = await fetch(`/api/tasks/${id}`, {
-      method: 'PUT',
-      body: JSON.stringify(data)
-    })
-    console.log('[updateTask] status:', response.status)
-    const result = await response.json()
-    console.log('[updateTask] result:', result)
-    store.tasks[id] = result
-    console.log('[updateTask] state updated')
-    return result
-  } catch (error) {
-    console.error('[updateTask] failed:', error)
-    throw error
-  }
-}
+- **High cohesion**: an operation's request config, optimistic update, commit logic
+  and scheduling declaration live together in one instruction definition — not
+  scattered across components, services, and stores.
+- **Low coupling**: the UI only dispatches intent — `dispatch('task.complete', {id})` —
+  and imports no service layer. Swap the backend, change retries, add optimistic
+  updates: the UI doesn't change a line.
+- **Auditable, evolvable**: `grep registerISA` shows every side effect the app can
+  perform; a new feature is one new registry entry, so diffs all look alike.
+- **The AI-era dividend**: for coding agents, a central registry provides the
+  **single correct answer** — no inventing a seventh way to make a request. When a
+  codebase is written mostly by AI, strong structural convention is productivity.
+
+### 3. A complete causality loop — outbound instructions + inbound interrupts
+
+Instructions are outbound (app → world); the interrupt system is inbound
+(world → app); completion notices stitch them together:
+
+```
+local instruction completes ──CompletionNotice──▶ ISR remembers ──▶ external echo ──▶ suppressed
+genuine external event ──raise──▶ InterruptController ──▶ ISR syncs state
 ```
 
-Console output:
+SSE, WebSocket, and file-watcher events all enter through
+`pipeline.interrupts.raise()` and get routed to registered interrupt service
+routines (ISRs); correlation ids span both directions, so
+`cpuLogger.getCorrelationTrace()` can pull out the full causal chain of one
+operation. See [Interrupt System](#interrupt-system).
+
+### Bonus: zero-code observability
+
+A byproduct of every side effect passing through one chokepoint — without writing
+a single log line you get:
+
 ```
-[updateTask] start {id: 1, data: {name: 'test'}}
-[updateTask] sending request...
-[updateTask] status: 200
-[updateTask] result: {id: 1, name: 'test'}
-[updateTask] state updated
-```
-
-Problems:
-- Writing tons of log code manually
-- No timing information
-- No idea where the call originated
-- Multiple request logs get mixed together
-- Have to remove all logs before production
-
-### After: Zero Code, World-Class Debugging
-
-```javascript
-// Define instruction - not a single log statement
-registerISA({
-  'task.update': {
-    meta: {
-      description: 'Update task',
-      resourceIdentifier: (p) => [`task:${p.id}`],
-    },
-    request: {
-      method: 'PUT',
-      url: (p) => `/api/tasks/${p.id}`,
-      body: (p) => p.data,
-    },
-    commit: async (result) => {
-      store.tasks[result.id] = result
-    },
-  },
-})
-
-// Use it
-pipeline.dispatch('task.update', { id: 1, data: { name: 'test' } })
-```
-
-Console automatically outputs:
-```
-[Created] 14:32:15.123 task.update 📍 src/views/TaskList.vue:42
-  ├─ Instruction ID: instr-1760629698922-11
-  ├─ Correlation ID: corr_1760629698922_f_M_sBit6A
-  └─ Payload: { id: 1, data: { name: 'test' } }
-
 [Success] 14:32:15.456 task.update 333ms 📍 src/views/TaskList.vue:42
   ├─ 📝 Payload: { id: 1, data: { name: 'test' } }
   ├─ 📥 Response: { id: 1, name: 'test', updatedAt: '...' }
@@ -146,53 +118,51 @@ Console automatically outputs:
        Total: 333ms
 ```
 
-**Zero debugging code, automatically get:**
-- Millisecond-precision timestamps
-- Source file and line number (clickable)
-- Request payload and response
-- Visual timing breakdown for each pipeline stage
-- Unique instruction ID and correlation ID for tracing
-
-### Failures Auto-Expand with Smart Suggestions
-
-```
-[Failed] 14:32:16.789 task.update 1502ms 📍 src/views/TaskList.vue:42
-  ├─ Reason: Request timeout
-  ├─ 📝 Payload: { id: 1, data: { name: 'test' } }
-  ├─ 🔄 Optimistic update rolled back
-  ├─ Pipeline Stages:
-  │    IF→SCH  0ms
-  │    SCH→EX  1ms
-  │    EX→WB ████████████████████ 1501ms
-  │    Total: 1502ms
-  ├─ 💡 Suggestions:
-  │    • Request timed out - consider increasing timeout or optimizing backend
-  │    • Execution took 1502ms (>1s) - check for performance issues
-  └─ Error Stack: ...
-```
+Millisecond timestamps, clickable call sources, per-stage timing bars, failures
+auto-expanding with smart suggestions, unique instruction and correlation ids.
+Five log levels; zero production bundle cost (the debug system lives in a separate
+`front-cpu/debug` entry).
 
 ---
 
-## The New Development Paradigm
+## Installation & Quick Start
 
-With FrontCPU, you only need to do four things:
-
-### 1. UI Layer: Keep It the Same
-
-Whatever framework you use for UI, keep using it. Vue, React, Svelte - all work.
-
-```vue
-<template>
-  <div v-for="task in tasks" :key="task.id">
-    {{ task.name }}
-    <button @click="completeTask(task.id)">Complete</button>
-  </div>
-</template>
+```bash
+npm install front-cpu
 ```
 
-### 2. Define Your Instruction Set
+```typescript
+import { Pipeline, setHttpClient, registerISA } from 'front-cpu'
 
-Declare each operation: what it does, how to call the API, how to update state, whether it needs queuing.
+// 1. Configure the HTTP client (for declarative `request`; skip if you only use `execute`)
+setHttpClient({
+  get: (url, config) => fetch(url, config).then(r => r.json()),
+  post: (url, data, config) =>
+    fetch(url, { method: 'POST', body: JSON.stringify(data), ...config })
+      .then(r => r.json()),
+})
+
+// 2. Define the instruction set
+registerISA({
+  'user.fetch': {
+    meta: {
+      description: 'Fetch user info',
+      resourceIdentifier: (p) => [`user:${p.id}`],
+    },
+    request: { method: 'GET', url: (p) => `/api/users/${p.id}` },
+    commit: async (result) => { store.user = result },
+  },
+})
+
+// 3. Create and start the pipeline
+const pipeline = new Pipeline({ maxConcurrency: 10 })
+pipeline.start()
+
+// 4. Dispatch
+const user = await pipeline.dispatch('user.fetch', { id: 1 })
+```
+
+A full instruction definition (optimistic update, custom execute, scheduling):
 
 ```typescript
 registerISA({
@@ -200,11 +170,11 @@ registerISA({
     meta: {
       description: 'Complete a task',
       category: 'task',
-      resourceIdentifier: (p) => [`task:${p.id}`],  // Resource ID for conflict detection
-      schedulingStrategy: 'serial',  // Same-task operations run serially
+      resourceIdentifier: (p) => [`task:${p.id}`],  // resource declaration drives scheduling
+      schedulingStrategy: 'serial',                  // same-task operations queue up
     },
 
-    // Optimistic update: show completion immediately
+    // Optimistic update: instant feedback, auto-rollback on failure
     optimistic: {
       enabled: true,
       apply: (payload) => {
@@ -218,13 +188,9 @@ registerISA({
       },
     },
 
-    // HTTP request
-    request: {
-      method: 'POST',
-      url: (p) => `/api/tasks/${p.id}/complete`,
-    },
+    request: { method: 'POST', url: (p) => `/api/tasks/${p.id}/complete` },
 
-    // Update state after server confirms
+    // Write back state after the server confirms
     commit: async (result, payload) => {
       Object.assign(store.tasks.find(t => t.id === payload.id), result)
     },
@@ -232,7 +198,8 @@ registerISA({
 })
 ```
 
-### 3. Dispatch Instructions from Components
+The UI layer stays exactly as it is — Vue, React, Svelte all work; components just
+dispatch intent:
 
 ```typescript
 function completeTask(id: string) {
@@ -240,169 +207,209 @@ function completeTask(id: string) {
 }
 ```
 
-That's it. Everything below is handled automatically:
-- Instruction lifecycle tracking (no manual logs)
-- HTTP request execution
-- Request deduplication
-- Optimistic updates & rollback on failure
-- Resource conflict detection
-- Concurrency control
-
-### 4. (Optional) Register Interrupt Handlers
-
-For SSE, WebSocket, Web Workers, and other external events:
-
-```typescript
-pipeline.registerInterruptHandler('sse', {
-  onMessage: (event) => {
-    // Unified handling for all external interrupts
-    pipeline.dispatch('data.sync', event.data)
-  },
-})
-```
-
 ---
 
 ## Scheduling Strategies
 
-Different scenarios need different concurrency control:
-
-### out-of-order (default): Maximum Parallelism
+### out-of-order (default): maximum parallelism
 
 ```typescript
-// Different tasks can run in parallel
 pipeline.dispatch('task.fetch', { id: 1 })
 pipeline.dispatch('task.fetch', { id: 2 })
 pipeline.dispatch('task.fetch', { id: 3 })
-// All three requests fire simultaneously
+// all three fire simultaneously
 ```
 
-### serial: Strict Ordering
+> Since v0.2.0 the code matches the docs: the default really is out-of-order
+> (previously the code silently defaulted to serial). If you relied on the old
+> behavior, call `setDefaultSchedulingStrategy('serial')`.
+
+### serial: strict ordering
 
 ```typescript
 meta: { schedulingStrategy: 'serial' }
 
-// Same-task operations must queue
 pipeline.dispatch('task.update', { id: 1, name: 'A' })
 pipeline.dispatch('task.update', { id: 1, name: 'B' })
-// B waits for A to complete, guaranteeing order
+// B waits for A — write order is guaranteed
 ```
 
-### latest: Keep Only the Newest (Search Scenarios)
+### latest: keep only the newest (search scenarios)
 
 ```typescript
 meta: { schedulingStrategy: 'latest' }
 
-// User types quickly
 pipeline.dispatch('search', { query: 'h' })
 pipeline.dispatch('search', { query: 'he' })
-pipeline.dispatch('search', { query: 'hel' })
 pipeline.dispatch('search', { query: 'hello' })
-// First three auto-cancel, only 'hello' executes
+// stale requests are auto-cancelled; only 'hello' lands
 ```
 
-### read-write: Reader-Writer Locks
+> Known limitations: a cancelled old instruction briefly keeps its locks until its
+> cleanup completes; old instructions still in the pending queue are not cancelled
+> (only active ones are).
+
+### read-write: reader-writer locks
 
 ```typescript
 meta: { schedulingStrategy: 'read-write' }
 
-// Multiple reads can run in parallel
-pipeline.dispatch('user.get', { id: 1 })
-pipeline.dispatch('user.get', { id: 1 })
-
-// Writes are exclusive
-pipeline.dispatch('user.update', { id: 1, name: 'test' })
-// Waits for all reads to complete, blocks subsequent reads until write finishes
+// reads run in parallel; writes are exclusive —
+// they wait for all reads and block subsequent ones
 ```
+
+### Semantics fine print
+
+- **Instructions that declare no resources are never constrained** —
+  a `resourceIdentifier` returning `[]` means unlimited concurrency.
+- **Multi-resource instructions take the first resource's strategy** and apply it
+  to all of their resources.
+- **`resourceIdentifier` must be pure**: the library calls it exactly once per
+  instruction lifecycle and caches the result.
+- **Cancellation is cooperative**: cancel/timeout only guarantees the result is
+  discarded and the promise rejected — whether the underlying side effect actually
+  stops depends on your `execute` checking
+  `context.instruction.abortController.signal` (declarative `request` is wired
+  automatically).
+
+---
+
+## Interrupt System
+
+For SSE, WebSocket, file watchers, and other external events. Three verbs:
+external sources **raise** interrupts, the per-pipeline **InterruptController**
+routes them to **registered ISRs** (interrupt service routines); when an
+instruction reaches a terminal state, the pipeline delivers a
+**CompletionNotice** to ISRs that opted in.
+
+```typescript
+// 1. Event source (SSE receiver, file watcher, ...) — raise
+eventSource.onmessage = (msg) => {
+  const e = JSON.parse(msg.data)
+  pipeline.interrupts.raise({
+    type: `sse.${e.event_type}`,        // routing key, wildcard-matchable
+    source: 'sse',
+    data: e.payload,
+    correlationId: e.correlation_id,    // echoed back by the server, if any
+    resourceIds: [`task:${e.task_id}`], // same namespace as ISA resourceIdentifier
+  })
+}
+
+// 2. Application (store) — register an ISR, with optional echo dedup
+import { EchoSuppressor } from 'front-cpu'
+
+const echo = new EchoSuppressor({ ttlMs: 30_000 })
+pipeline.interrupts.register({
+  name: 'task-store',
+  events: 'sse.task.*',                 // which interrupts this ISR handles
+  instructions: 'task.*',               // opt-in: completion notices for these instructions
+  onCompletion: (notice) => {
+    if (notice.status === 'committed') echo.remember(notice)
+  },
+  onInterrupt: (event) => {
+    if (echo.isEcho(event)) return      // echo of a local operation — skip
+    pipeline.dispatch('task.sync', event.data)
+  },
+})
+```
+
+Deduplication is **not** built into the controller — it is project-specific
+business logic that lives inside your ISR. `EchoSuppressor` is an optional
+helper: two channels (exact `correlationId` match, consumed on hit; `resourceId`
+match within a TTL window, for sources like file watchers that carry no
+correlation id). ISRs run in microtasks with error isolation: one throwing ISR
+never affects the others, nor the event source.
+
+---
+
+## Lifecycle Guarantees (v0.2.0)
+
+Engine-level hard guarantees, independent of whether your code is well-behaved:
+
+- **Exactly one terminal state**: every instruction reaches exactly one of
+  committed / failed / cancelled, and the dispatch promise settles exactly once —
+  even if an internal pipeline stage throws.
+- **Locks always release**: resource lock release sits on the finally path; no
+  failure mode leaves a deadlock behind.
+- **Completion-notice ordering**: the CompletionNotice is delivered after the
+  promise settles — the `await dispatch()` caller always sees the result before
+  ISRs are notified.
+- **Completion-driven scheduling**: finishing an instruction immediately schedules
+  the next one (event-driven); the 16ms tick is only a fallback heartbeat, so
+  serial queues have no polling latency.
+- **Commit failure = instruction failure**: a throwing commit rolls back the
+  optimistic update, rejects the promise, and counts as failed.
+- **Reset aborts**: `reset()` fires the abort signal of every in-flight
+  instruction; late zombie completions cannot pollute post-reset counters or
+  notifications.
+- **Timeout aborts**: a timed-out instruction also aborts its underlying
+  execution — no zombie keeps running to break serial semantics.
+
+---
+
+## Per-Pipeline Configuration (multi-instance / test isolation)
+
+Global APIs (`registerISA` / `setHttpClient` / …) act as **global defaults**;
+when you need isolation (multiple pipelines, micro-frontends, unit tests), every
+dependency can be injected per instance:
+
+```typescript
+const pipeline = new Pipeline({
+  isa: myISA,                                  // per-instance instruction set
+  resourceStrategies: [                        // per-instance scheduling
+    { pattern: 'task:*', strategy: 'serial' },
+  ],
+  correlationIdGenerator: { generate: () => crypto.randomUUID() },
+  httpClient: myClient,
+  logging: { cpuEventCollector: myCollector }, // per-instance logging
+})
+```
+
+Instance-first, global-fallback: slots you don't inject fall back to the global
+settings; two instances never see each other.
 
 ---
 
 ## 5-Stage Pipeline Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                                                                             │
-│  dispatch('task.complete', { id: 1 })                                       │
-│       │                                                                     │
-│       ▼                                                                     │
-│  ┌─────────┐    ┌─────────┐    ┌─────────┐    ┌─────────┐    ┌─────────┐   │
-│  │   IF    │ →  │   SCH   │ →  │   EX    │ →  │   RES   │ →  │   WB    │   │
-│  │ Fetch   │    │Schedule │    │ Execute │    │Response │    │Writeback│   │
-│  └─────────┘    └─────────┘    └─────────┘    └─────────┘    └─────────┘   │
-│       │              │              │              │              │         │
-│   Generate ID   Detect conflicts  Run request   Process result  Commit     │
-│   Capture source  Parallel/wait   Optimistic    Error handling  Release    │
-│   Create aborter  Issue instr     Timeout       Normalize       Rollback   │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
+dispatch ──▶ IF fetch ──▶ SCH schedule ──▶ EX execute ──▶ RES respond ──▶ WB write back
+              gen IDs      conflict          request/        success/        commit /
+              call source  detection,        custom logic,   failure         rollback,
+                           issue or queue    timeout+abort                   completion notice
 ```
+
+Plus **INT (interrupts)**: the inbound event channel outside the five
+instruction stages.
 
 ---
 
-## Installation
+## What It Is Not
 
-```bash
-npm install front-cpu
-```
+| Not a... | Relationship |
+|----------|--------------|
+| State manager | Complementary. FrontCPU owns the write path (side effects); Pinia/Zustand own the read path (state projection) — natural CQRS |
+| Request cache | Complementary-to-replacement. TanStack Query optimizes *reads* (caching, refetching); FrontCPU governs *writes* (ordering, conflicts, rollback). Read-heavy apps may only need Query |
+| Redux middleware | Replaces the flow-control role of thunk/saga, but doesn't take over your store |
+| Backend job queue | This is an in-browser, in-memory scheduler — no persistence, no cross-process |
 
-## Quick Start
-
-```typescript
-import { Pipeline, setHttpClient, registerISA } from 'front-cpu'
-
-// 1. Configure HTTP client
-setHttpClient({
-  get: (url, config) => fetch(url, config).then(r => r.json()),
-  post: (url, data, config) =>
-    fetch(url, { method: 'POST', body: JSON.stringify(data), ...config })
-      .then(r => r.json()),
-})
-
-// 2. Define instruction set
-registerISA({
-  'user.fetch': {
-    meta: {
-      description: 'Fetch user info',
-      resourceIdentifier: (p) => [`user:${p.id}`],
-    },
-    request: {
-      method: 'GET',
-      url: (p) => `/api/users/${p.id}`,
-    },
-    commit: async (result) => {
-      store.user = result
-    },
-  },
-})
-
-// 3. Create and start pipeline
-const pipeline = new Pipeline({ maxConcurrency: 10 })
-pipeline.start()
-
-// 4. Dispatch instructions
-const user = await pipeline.dispatch('user.fetch', { id: 1 })
-```
+---
 
 ## Enable Debugging (Optional)
 
-The core package excludes debugging code to minimize bundle size. When you need debugging:
+The core package contains no debugging code. Switch to the debug entry when needed:
 
 ```typescript
-import { Pipeline, cpuConsole, ConsoleLevel } from 'front-cpu/debug'
+import { Pipeline, cpuConsole, cpuLogger, ConsoleLevel } from 'front-cpu/debug'
 
-// Set log level
-cpuConsole.setLevel(ConsoleLevel.VERBOSE)
+cpuConsole.setLevel(ConsoleLevel.VERBOSE)   // SILENT/MINIMAL/NORMAL/VERBOSE/DEBUG
+cpuConsole.setFilter(['task.update'])        // only watch specific instructions
 
-// Filter specific instructions
-cpuConsole.setFilter(['task.update', 'task.complete'])
+cpuLogger.getCorrelationTrace('corr-xxx')    // full causal chain of one operation (incl. interrupt echoes)
+cpuLogger.analyzeInstructionPerformance('task.update')  // p50/p95/p99
+cpuLogger.analyzeInterrupts()                // interrupt stats: dispatched/spurious/dedup hits
+cpuLogger.analyzeThroughput()                // throughput & pipeline utilization
 ```
-
-Log levels:
-- `SILENT` - No output
-- `MINIMAL` - Success/failure only
-- `NORMAL` - Key stages
-- `VERBOSE` - All details + pipeline timing visualization
-- `DEBUG` - Full payload and call stack
 
 ---
 
@@ -412,20 +419,19 @@ Log levels:
 
 ```typescript
 const pipeline = new Pipeline({
-  maxConcurrency: 10,     // Max parallel executions
-  tickInterval: 16,       // Scheduler tick interval (ms)
+  maxConcurrency: 10,     // max parallel executions
+  tickInterval: 16,       // fallback heartbeat (normal scheduling is event-driven)
+  // per-instance dependency injection: see above
 })
 
-pipeline.start()          // Start
-pipeline.stop()           // Pause
-pipeline.reset()          // Reset
+pipeline.start() / stop() / reset()
 
-// Dispatch instruction
-const result = await pipeline.dispatch('type', payload, options)
+const result = await pipeline.dispatch('type', payload, source?, { tags })
+pipeline.flush('tag')                     // cancel by tag (cooperative — see fine print)
+pipeline.getInstructionsByTags(['tag'])
 
-// Cancellation
-pipeline.flush('tag')                     // Cancel by tag
-pipeline.getInstructionsByTags(['tag'])   // Query by tags
+pipeline.interrupts.register({ name, events, onInterrupt, instructions?, onCompletion? })
+pipeline.interrupts.raise({ type, source, data, correlationId?, resourceIds? })
 ```
 
 ### Instruction Definition
@@ -436,15 +442,16 @@ registerISA({
     meta: {
       description: string,
       category: 'task' | 'debug' | 'schedule' | 'system' | 'area',
-      resourceIdentifier: (payload) => string[],
+      resourceIdentifier: (payload) => Array<string | { id, mode: 'read' | 'write' }>,
       priority?: number,                    // 0-10
-      timeout?: number,                     // milliseconds
+      timeout?: number,                     // ms; timeout aborts the underlying execution
       schedulingStrategy?: 'out-of-order' | 'serial' | 'latest' | 'read-write',
     },
 
-    request?: { method, url, body },        // HTTP request
-    execute?: (payload, context) => any,    // Or custom logic
+    request?: { method, url, body },        // declarative HTTP (mutually exclusive with execute)
+    execute?: (payload, context) => any,    // custom logic (cancellation is cooperative)
 
+    validate?: (payload, context) => Promise<boolean>,
     optimistic?: { enabled, apply, rollback },
     commit?: (result, payload, context, snapshot) => void,
   },
@@ -456,11 +463,12 @@ registerISA({
 ## Development
 
 ```bash
-pnpm install        # Install dependencies
-pnpm dev            # Start playground (localhost:3000)
-pnpm build          # Build
-pnpm test           # Test
-pnpm bench          # Benchmark
+pnpm install        # install dependencies
+pnpm dev            # start the playground (localhost:3000) — includes a real
+                    # file-watcher interrupt chain demo
+pnpm build          # build
+pnpm test           # test
+pnpm bench          # benchmark
 ```
 
 ## Documentation
@@ -468,6 +476,7 @@ pnpm bench          # Benchmark
 - [API Reference](./docs/API.md)
 - [Architecture Deep Dive](./docs/ARCHITECTURE.md)
 - [ISA Development Guide](./docs/ISA_GUIDE.md)
+- [Changelog](./CHANGELOG.md) (0.2.0 contains one behavior change — see migration note)
 - [中文文档](./README.zh-CN.md)
 
 ## License
