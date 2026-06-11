@@ -13,14 +13,19 @@ import type { IHttpClient } from '../interfaces'
 import type { InstructionContext } from '../types'
 import type { RequestConfig, MultiRequestConfig } from '../isa/types'
 
-// 全局HTTP客户端（通过setHttpClient注入）
+// 全局HTTP客户端（通过setHttpClient注入；作为所有 Pipeline 实例的默认值）
 let httpClient: IHttpClient | null = null
 
 /**
- * 设置HTTP客户端（必须在使用前调用）
+ * 设置HTTP客户端（实例可通过 PipelineConfig.httpClient 覆盖）
  */
 export function setHttpClient(client: IHttpClient): void {
   httpClient = client
+}
+
+/** @internal 供 deps.ts 兜底读取 */
+export function getGlobalHttpClient(): IHttpClient | null {
+  return httpClient
 }
 
 /**
@@ -30,8 +35,10 @@ async function executeSingleRequest(
   config: RequestConfig,
   payload: any,
   context: InstructionContext,
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  client?: IHttpClient
 ): Promise<any> {
+  const httpClient = client ?? getGlobalHttpClient()
   if (!httpClient) {
     throw new Error('HttpClient未初始化，请先调用setHttpClient()')
   }
@@ -91,11 +98,12 @@ export async function executeRequest(
   config: RequestConfig | MultiRequestConfig,
   payload: any,
   context: InstructionContext,
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  client?: IHttpClient
 ): Promise<any> {
   // 单个请求
   if (!isMultiRequestConfig(config)) {
-    return await executeSingleRequest(config, payload, context, abortSignal)
+    return await executeSingleRequest(config, payload, context, abortSignal, client)
   }
 
   // 多个请求
@@ -105,12 +113,14 @@ export async function executeRequest(
 
   if (mode === 'parallel') {
     // 🔥 并发执行所有请求
-    results = await Promise.all(requests.map((req) => executeSingleRequest(req, payload, context, abortSignal)))
+    results = await Promise.all(
+      requests.map((req) => executeSingleRequest(req, payload, context, abortSignal, client))
+    )
   } else {
     // 🔥 串行执行所有请求
     results = []
     for (const req of requests) {
-      const result = await executeSingleRequest(req, payload, context, abortSignal)
+      const result = await executeSingleRequest(req, payload, context, abortSignal, client)
       results.push(result)
     }
   }

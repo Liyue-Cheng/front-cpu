@@ -72,10 +72,14 @@ export class CPUEventCollector {
 
     // 异步发送给 Logger（使用 queueMicrotask 确保不阻塞）
     queueMicrotask(() => {
-      // 动态导入避免循环依赖
-      import('./CPULogger').then(({ cpuLogger }) => {
-        cpuLogger.ingestBatch(batch)
-      })
+      // 动态导入避免循环依赖；失败不能静默丢批
+      import('./CPULogger')
+        .then(({ cpuLogger }) => {
+          cpuLogger.ingestBatch(batch)
+        })
+        .catch((err) => {
+          console.error('[CPUEventCollector] failed to deliver event batch:', err)
+        })
     })
   }
 
@@ -198,6 +202,7 @@ export class CPUEventCollector {
         cancelReason: instruction.cancelReason,
         cancelledAt: instruction.cancelledAt,
         totalDuration,
+        timestamps: instruction.timestamps, // 供利用率分析（忙碌区间合并）
       },
     })
   }
@@ -389,6 +394,70 @@ export class CPUEventCollector {
         metadata: { tags: ['performance', 'warning'] },
       })
     }
+  }
+
+  // ==================== 中断系统事件 ====================
+  // 中断事件不属于任何指令，不携带 instructionId / instructionType
+  // （CPULogger 的索引对缺失键有守卫）；dispatched 事件若带 correlationId
+  // 则与本机指令共享同一条 correlation 链路，getCorrelationTrace 可一起捞出。
+
+  /**
+   * 便捷方法：ISR 注册
+   */
+  onInterruptRegistered(name: string, eventPatterns: string[], instructionPatterns?: string[]): void {
+    this.emit({
+      eventType: CPUEventType.INTERRUPT_REGISTERED,
+      pipelineStage: PipelineStage.INT,
+      payload: {
+        isrName: name,
+        eventPatterns,
+        instructionPatterns: instructionPatterns ?? [],
+      },
+      metadata: { tags: ['interrupt', 'registered'] },
+    })
+  }
+
+  /**
+   * 便捷方法：中断分发（matchedISRs 为空 = 伪中断）
+   */
+  onInterruptDispatched(
+    eventType: string,
+    source: string,
+    matchedISRs: string[],
+    info?: { correlationId?: string; resourceIds?: string[] }
+  ): void {
+    this.emit({
+      eventType: CPUEventType.INTERRUPT_DISPATCHED,
+      correlationId: info?.correlationId,
+      pipelineStage: PipelineStage.INT,
+      payload: {
+        interruptType: eventType,
+        source,
+        matchedISRs,
+        spurious: matchedISRs.length === 0,
+        resourceIds: info?.resourceIds ?? [],
+      },
+      metadata: {
+        resourceIds: info?.resourceIds,
+        tags: matchedISRs.length === 0 ? ['interrupt', 'spurious'] : ['interrupt', 'dispatched'],
+      },
+    })
+  }
+
+  /**
+   * 便捷方法：ISR 侧回声去重命中（由 EchoSuppressor 桥接）
+   */
+  onInterruptDeduplicated(channel: 'correlationId' | 'resourceId', key: string): void {
+    this.emit({
+      eventType: CPUEventType.INTERRUPT_DEDUPLICATED,
+      correlationId: channel === 'correlationId' ? key : undefined,
+      pipelineStage: PipelineStage.INT,
+      payload: { channel, key },
+      metadata: {
+        ...(channel === 'resourceId' && { resourceIds: [key] }),
+        tags: ['interrupt', 'deduplicated'],
+      },
+    })
   }
 
   /**

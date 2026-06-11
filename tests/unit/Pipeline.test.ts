@@ -172,6 +172,9 @@ describe("Pipeline", () => {
             category: "debug",
             resourceIdentifier: () => ["shared"],
             priority: 5,
+            // v0.2.0 起默认策略为 out-of-order（与 README 对齐），
+            // 本用例测试的是冲突检测本身，显式声明 serial
+            schedulingStrategy: "serial",
           },
           execute: async (payload) => {
             await new Promise((resolve) => setTimeout(resolve, payload.delay));

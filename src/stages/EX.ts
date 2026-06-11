@@ -10,13 +10,14 @@
 
 import type { QueuedInstruction } from '../types'
 import { InstructionStatus } from '../types'
-import { getISA } from '../isa'
 import { executeRequest } from '../utils/request'
-import { cpuEventCollector, cpuConsole } from '../logging/runtime'
 import { isInstructionCancelled } from '../utils/InstructionCancellation'
 import { makeAbortable } from '../utils/abortable'
+import { PipelineDeps } from '../deps'
 
 export class ExecuteStage {
+  constructor(private readonly deps: PipelineDeps = new PipelineDeps()) {}
+
   /**
    * 执行指令
    */
@@ -26,8 +27,7 @@ export class ExecuteStage {
       throw instruction.error || new Error('Instruction was cancelled')
     }
 
-    const ISA = getISA()
-    const isa = ISA[instruction.type]
+    const isa = this.deps.getISA()[instruction.type]
     if (!isa) {
       throw new Error(`未找到指令定义: ${instruction.type}`)
     }
@@ -49,14 +49,14 @@ export class ExecuteStage {
         )
 
         // 🎯 记录乐观更新应用事件
-        cpuEventCollector.onOptimisticApplied(
+        this.deps.collector.onOptimisticApplied(
           instruction.id,
           instruction.type,
           instruction.context.correlationId,
           instruction.optimisticSnapshot,
           {}
         )
-        cpuConsole.onOptimisticApplied(instruction)
+        this.deps.console.onOptimisticApplied(instruction)
       }
 
       // 步骤3: 标记 EX 阶段开始
@@ -64,17 +64,18 @@ export class ExecuteStage {
       instruction.timestamps.EX = Date.now()
 
       // 步骤4: 执行网络请求/操作（带超时控制和取消控制）
-      let result: any
+      let result: unknown
 
       // 🔥 根据指令配置的超时时间创建执行 Promise
       const executePromise = (async () => {
         if (isa.request) {
-          // 声明式请求 - 传递 AbortSignal
+          // 声明式请求 - 传递 AbortSignal 与实例级 HTTP 客户端
           return await executeRequest(
-            isa.request, 
-            instruction.payload, 
+            isa.request,
+            instruction.payload,
             instruction.context,
-            instruction.abortController?.signal
+            instruction.abortController?.signal,
+            this.deps.httpClient ?? undefined
           )
         } else if (isa.execute) {
           // 自定义执行逻辑 - 传递包含 instruction 的 context
@@ -97,14 +98,25 @@ export class ExecuteStage {
 
       // 🔥 如果指令定义了超时时间，应用超时控制
       if (isa.meta.timeout) {
+        let timeoutId: ReturnType<typeof setTimeout> | undefined
         const timeoutPromise = new Promise<never>((_, reject) => {
-          setTimeout(() => {
+          timeoutId = setTimeout(() => {
+            // 超时不只让 race 提前返回，还要真正中止底层执行——
+            // 否则用户代码/请求继续跑而锁已释放，同资源后继指令会与僵尸执行重叠
+            if (instruction.abortController && !instruction.abortController.signal.aborted) {
+              instruction.abortController.abort(`timeout after ${isa.meta.timeout}ms`)
+            }
             reject(new Error(`指令 ${instruction.type} 执行超时（${isa.meta.timeout}ms）`))
           }, isa.meta.timeout)
         })
 
-        // 三方竞争：执行、超时、取消
-        result = await Promise.race([abortableExecutePromise, timeoutPromise])
+        try {
+          // 三方竞争：执行、超时、取消
+          result = await Promise.race([abortableExecutePromise, timeoutPromise])
+        } finally {
+          // 竞争结束必须清掉 timer，否则每条带超时的指令都留一个挂到超时才消失的定时器
+          clearTimeout(timeoutId)
+        }
       } else {
         // 双方竞争：执行、取消
         result = await abortableExecutePromise

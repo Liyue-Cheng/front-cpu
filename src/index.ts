@@ -12,6 +12,7 @@ export type { PipelineStatus, PipelineConfig } from './Pipeline'
 export type {
   QueuedInstruction,
   InstructionContext,
+  InstructionSource,
   DispatchOptions,
   InstructionStatus,
   PipelineStage,
@@ -42,6 +43,20 @@ export {
   registerResourceStrategies,
   setDefaultSchedulingStrategy,
 } from './scheduling'
+export { ResourceStrategyRegistry } from './scheduling/ResourceStrategyRegistry'
+
+// 实例级依赖（实例优先、全局兜底）
+export type { PipelineLoggingOverride, PipelineDepsConfig } from './deps'
+
+// 中断系统
+export { InterruptController, EchoSuppressor, createLoggedEchoSuppressor } from './interrupt'
+export type {
+  InterruptEvent,
+  ISRRegistration,
+  CompletionNotice,
+  CompletionStatus,
+  EchoSuppressorOptions,
+} from './interrupt'
 
 // 依赖注入
 export { setHttpClient } from './utils/request'

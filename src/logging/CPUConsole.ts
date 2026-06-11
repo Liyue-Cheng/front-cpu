@@ -17,6 +17,27 @@ import {
   type CPUConsoleTranslate,
 } from './console-i18n'
 
+/**
+ * localStorage 安全访问（非浏览器环境 / 隐私模式下 localStorage 不存在或抛错，
+ * 不能让 import front-cpu/debug 直接崩溃）
+ */
+const safeStorage = {
+  get(key: string): string | null {
+    try {
+      return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null
+    } catch {
+      return null
+    }
+  },
+  set(key: string, value: string): void {
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(key, value)
+    } catch {
+      // 静默：存不了设置不影响功能
+    }
+  },
+}
+
 export class CPUConsole {
   private enabled: boolean = true
   private level: ConsoleLevel = ConsoleLevel.NORMAL
@@ -34,7 +55,7 @@ export class CPUConsole {
   setLocale(locale: CPUConsoleLocale): void {
     this.locale = locale
     this.translator = createCPUConsoleTranslator(locale)
-    localStorage.setItem('cpu-console-locale', locale)
+    safeStorage.set('cpu-console-locale', locale)
   }
 
   /**
@@ -52,12 +73,12 @@ export class CPUConsole {
    * 加载设置
    */
   private loadSettings(): void {
-    const savedLevel = localStorage.getItem('cpu-console-level')
+    const savedLevel = safeStorage.get('cpu-console-level')
     if (savedLevel) {
       this.level = parseInt(savedLevel) as ConsoleLevel
     }
 
-    const savedFilter = localStorage.getItem('cpu-console-filter')
+    const savedFilter = safeStorage.get('cpu-console-filter')
     if (savedFilter) {
       try {
         const types = JSON.parse(savedFilter)
@@ -67,7 +88,7 @@ export class CPUConsole {
       }
     }
 
-    const savedLocale = localStorage.getItem('cpu-console-locale') as CPUConsoleLocale | null
+    const savedLocale = safeStorage.get('cpu-console-locale') as CPUConsoleLocale | null
     // 兼容旧值：bilingual 直接回落到 zh-CN
     if (savedLocale === 'en' || savedLocale === 'zh-CN') {
       this.locale = savedLocale
@@ -96,12 +117,12 @@ export class CPUConsole {
    */
   setLevel(level: ConsoleLevel): void {
     this.level = level
-    localStorage.setItem('cpu-console-level', level.toString())
+    safeStorage.set('cpu-console-level', level.toString())
   }
 
   setFilter(types: string[]): void {
     this.filter = new Set(types)
-    localStorage.setItem('cpu-console-filter', JSON.stringify(types))
+    safeStorage.set('cpu-console-filter', JSON.stringify(types))
   }
 
   enable(): void {
@@ -481,6 +502,95 @@ export class CPUConsole {
         }
       )
     }
+  }
+
+  // ==================== 中断系统 ====================
+  // 过滤器复用指令类型过滤：中断以其事件类型（如 'fs.doc.changed'）参与 filter。
+
+  /**
+   * ISR 注册（VERBOSE 级别）
+   */
+  onInterruptRegistered(name: string, eventPatterns: string[], instructionPatterns?: string[]): void {
+    if (!this.enabled || this.level < ConsoleLevel.VERBOSE) return
+
+    console.groupCollapsed(
+      `%c[${this.t('interrupt.registered')}] %c${this.formatTime()} %c${name}`,
+      'color: #06b6d4; font-weight: bold',
+      'color: #666; font-size: 11px',
+      'color: #06b6d4; font-weight: bold; background: #06b6d415; padding: 2px 6px; border-radius: 3px'
+    )
+    console.table({
+      [this.t('label.isrName')]: name,
+      [this.t('label.eventPatterns')]: eventPatterns.join(', '),
+      [this.t('label.instructionPatterns')]: instructionPatterns?.join(', ') || '—',
+    })
+    console.groupEnd()
+  }
+
+  /**
+   * 中断分发（NORMAL 级别；伪中断升格为 MINIMAL 且用警告色）
+   */
+  onInterruptDispatched(
+    eventType: string,
+    source: string,
+    matchedISRs: string[],
+    info?: { correlationId?: string; resourceIds?: string[] }
+  ): void {
+    if (!this.shouldPrint(eventType)) return
+
+    const spurious = matchedISRs.length === 0
+
+    if (spurious) {
+      // 伪中断是配置问题的信号，MINIMAL 级别即显示
+      if (this.level < ConsoleLevel.MINIMAL) return
+      console.group(
+        `%c[${this.t('interrupt.spurious')}] %c${this.formatTime()} %c${eventType}%c ← ${source}`,
+        'color: #f59e0b; font-weight: bold',
+        'color: #666; font-size: 11px',
+        'color: #f59e0b; font-weight: bold; background: #f59e0b15; padding: 2px 6px; border-radius: 3px',
+        'color: #f59e0b'
+      )
+      console.warn(`%c⚠️ ${this.t('interrupt.spuriousHint')}`, 'color: #f59e0b')
+      console.groupEnd()
+      return
+    }
+
+    if (this.level < ConsoleLevel.NORMAL) return
+
+    console.groupCollapsed(
+      `%c[${this.t('interrupt.dispatched')}] %c${this.formatTime()} %c${eventType}%c ← ${source} → ${matchedISRs.length} ISR`,
+      'color: #06b6d4; font-weight: bold',
+      'color: #666; font-size: 11px',
+      'color: #06b6d4; font-weight: bold; background: #06b6d415; padding: 2px 6px; border-radius: 3px',
+      'color: #06b6d4'
+    )
+    console.log(
+      `%c🎯 ${this.t('label.matchedISRs')}`,
+      'color: #06b6d4; font-weight: bold'
+    )
+    console.log(matchedISRs.join(', '))
+    if (this.level >= ConsoleLevel.VERBOSE && info && (info.correlationId || info.resourceIds?.length)) {
+      console.table({
+        'Correlation ID': info.correlationId || '—',
+        'Resource IDs': info.resourceIds?.join(', ') || '—',
+        [this.t('label.interruptSource')]: source,
+      })
+    }
+    console.groupEnd()
+  }
+
+  /**
+   * 回声去重命中（NORMAL 级别）
+   */
+  onInterruptDeduplicated(channel: 'correlationId' | 'resourceId', key: string): void {
+    if (!this.enabled || this.level < ConsoleLevel.NORMAL) return
+
+    console.log(
+      `%c[${this.t('interrupt.deduplicated')}] %c${this.formatTime()} %c[${channel}] ${key}`,
+      'color: #f59e0b; font-weight: bold',
+      'color: #666; font-size: 11px',
+      'color: #f59e0b; background: #f59e0b15; padding: 2px 6px; border-radius: 3px'
+    )
   }
 
   // ==================== 辅助方法 ====================

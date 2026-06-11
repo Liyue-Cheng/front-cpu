@@ -33,6 +33,11 @@ export interface ResourceAccess {
  * 资源标识提取函数
  * - 兼容旧格式：string[]
  * - 新格式：{ id, mode }[]
+ *
+ * **契约：必须是纯函数**——只依赖 payload，不读外部状态、不依赖时间。
+ * 库对每条指令全生命周期只调用一次并缓存结果（调度登记、锁释放、完成通知
+ * 共用同一份），非纯实现不会导致锁泄漏，但其"变化的返回值"会被忽略。
+ * 提取函数抛错按"无资源"处理（该指令不参与任何调度约束）。
  */
 export type ResourceIdentifier<TPayload = any> = (
   payload: TPayload
@@ -149,6 +154,12 @@ export interface InstructionDefinition<TPayload = any, TResult = any> {
    * - 复杂的条件逻辑
    * - 需要在请求间传递数据
    * - 需要与旧系统集成
+   *
+   * **取消是协作式的**：指令被取消/超时时库只保证"结果被丢弃、promise 被
+   * reject"——你的代码是否真正停止副作用，取决于是否检查
+   * `(context as any).instruction.abortController.signal`。
+   * 不检查 signal 的 execute 在取消后会继续跑完（僵尸执行），写盘/提交类
+   * 操作的副作用仍会发生。声明式 `request` 已自动接入 signal，无需关心。
    */
   execute?: (
     payload: TPayload,

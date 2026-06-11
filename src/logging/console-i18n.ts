@@ -40,6 +40,18 @@ export type CPUConsoleI18nKey =
   | 'wb.rollbackSnapshot'
   | 'wb.rollbackError'
   | 'wb.interruptRegistered'
+  | 'interrupt.registered'
+  | 'interrupt.dispatched'
+  | 'interrupt.spurious'
+  | 'interrupt.deduplicated'
+  | 'label.isrName'
+  | 'label.eventPatterns'
+  | 'label.instructionPatterns'
+  | 'label.matchedISRs'
+  | 'label.interruptSource'
+  | 'label.dedupChannel'
+  | 'label.dedupKey'
+  | 'interrupt.spuriousHint'
   | 'common.unknownReason'
   | 'suggest.dbLocked'
   | 'suggest.network'
@@ -90,6 +102,18 @@ const EN: Dict = {
   'wb.rollbackSnapshot': '📋 rollback snapshot:',
   'wb.rollbackError': '🚨 rollback error:',
   'wb.interruptRegistered': '🎯 registered to interrupt handler (SSE dedup)',
+  'interrupt.registered': 'ISR Registered',
+  'interrupt.dispatched': 'Interrupt Received',
+  'interrupt.spurious': 'Spurious Interrupt',
+  'interrupt.deduplicated': 'Echo Suppressed',
+  'label.isrName': 'ISR Name:',
+  'label.eventPatterns': 'Event Patterns:',
+  'label.instructionPatterns': 'Instruction Patterns:',
+  'label.matchedISRs': 'Matched ISRs:',
+  'label.interruptSource': 'Source:',
+  'label.dedupChannel': 'Channel:',
+  'label.dedupKey': 'Key:',
+  'interrupt.spuriousHint': 'No ISR matches this interrupt type — check event patterns.',
   'common.unknownReason': 'Unknown',
   'suggest.dbLocked': 'Backend database is locked; check write lock/transaction handling.',
   'suggest.network': 'Network error; check whether backend service is running.',
@@ -137,6 +161,18 @@ const ZH_CN: Dict = {
   'wb.rollbackSnapshot': '📋 回滚快照:',
   'wb.rollbackError': '🚨 回滚错误:',
   'wb.interruptRegistered': '🎯 已注册到中断处理器 (SSE去重)',
+  'interrupt.registered': 'ISR 注册',
+  'interrupt.dispatched': '收到中断',
+  'interrupt.spurious': '伪中断',
+  'interrupt.deduplicated': '回声去重',
+  'label.isrName': 'ISR 名称:',
+  'label.eventPatterns': '事件模式:',
+  'label.instructionPatterns': '指令模式:',
+  'label.matchedISRs': '命中的 ISR:',
+  'label.interruptSource': '事件源:',
+  'label.dedupChannel': '去重通道:',
+  'label.dedupKey': '命中键:',
+  'interrupt.spuriousHint': '没有任何 ISR 匹配此中断类型——检查事件模式注册',
   'common.unknownReason': '未知原因',
   'suggest.dbLocked': '后端数据库锁定，检查写入许可/事务锁是否正确获取',
   'suggest.network': '网络错误，检查后端服务是否运行',

@@ -6,9 +6,14 @@
 
 import type { SchedulingStrategy, ResourceStrategyConfig } from './types'
 
-class ResourceStrategyRegistry {
+export class ResourceStrategyRegistry {
   private strategies: ResourceStrategyConfig[] = []
-  private defaultStrategy: SchedulingStrategy = 'serial'
+  /**
+   * 默认策略：out-of-order（乱序并发），与 README 一致。
+   * v0.2.0 行为变更：此前代码默认 serial 与文档不符；
+   * 依赖隐式 serial 的项目请显式调用 setDefaultSchedulingStrategy('serial')。
+   */
+  private defaultStrategy: SchedulingStrategy = 'out-of-order'
 
   /**
    * 注册资源策略

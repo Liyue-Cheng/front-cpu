@@ -47,9 +47,13 @@ export class CPULogger {
       this.removeFromIndexes(removed)
     }
 
-    // 索引
-    this.addToIndex(this.eventsByInstruction, event.instructionId, event)
-    this.addToIndex(this.eventsByCorrelation, event.correlationId, event)
+    // 索引（中断事件不携带 instructionId/instructionType，缺失键跳过）
+    if (event.instructionId) {
+      this.addToIndex(this.eventsByInstruction, event.instructionId, event)
+    }
+    if (event.correlationId) {
+      this.addToIndex(this.eventsByCorrelation, event.correlationId, event)
+    }
     this.addToIndex(this.eventsByType, event.eventType, event)
 
     // 统计
@@ -58,10 +62,12 @@ export class CPULogger {
       event.eventType,
       (this.stats.eventCounts.get(event.eventType) || 0) + 1
     )
-    this.stats.instructionCounts.set(
-      event.instructionType,
-      (this.stats.instructionCounts.get(event.instructionType) || 0) + 1
-    )
+    if (event.instructionType) {
+      this.stats.instructionCounts.set(
+        event.instructionType,
+        (this.stats.instructionCounts.get(event.instructionType) || 0) + 1
+      )
+    }
   }
 
   private addToIndex<K>(map: Map<K, CPUEvent[]>, key: K, event: CPUEvent): void {
@@ -72,14 +78,18 @@ export class CPULogger {
   }
 
   private removeFromIndexes(event: CPUEvent): void {
-    // 从索引中移除（简化实现）
-    const instrEvents = this.eventsByInstruction.get(event.instructionId)
+    // 从索引中移除（简化实现；中断事件可能没有 instructionId/correlationId）
+    const instrEvents = event.instructionId
+      ? this.eventsByInstruction.get(event.instructionId)
+      : undefined
     if (instrEvents) {
       const index = instrEvents.indexOf(event)
       if (index > -1) instrEvents.splice(index, 1)
     }
 
-    const corrEvents = this.eventsByCorrelation.get(event.correlationId)
+    const corrEvents = event.correlationId
+      ? this.eventsByCorrelation.get(event.correlationId)
+      : undefined
     if (corrEvents) {
       const index = corrEvents.indexOf(event)
       if (index > -1) corrEvents.splice(index, 1)
@@ -333,7 +343,82 @@ export class CPULogger {
   }
 
   /**
+   * 分析：中断系统统计
+   *
+   * 与指令分析同族：分发总数 / 伪中断 / 各中断类型计数与命中 ISR /
+   * 去重命中（按通道）/ 已注册 ISR 一览。
+   */
+  analyzeInterrupts(): {
+    totalDispatched: number
+    totalSpurious: number
+    totalDeduplicated: number
+    dedupByChannel: { correlationId: number; resourceId: number }
+    byInterruptType: Record<
+      string,
+      { count: number; spurious: number; matchedISRs: string[] }
+    >
+    registeredISRs: Array<{ name: string; eventPatterns: string[]; instructionPatterns: string[] }>
+  } {
+    const dispatched = this.getEventsByType(CPUEventType.INTERRUPT_DISPATCHED)
+    const deduplicated = this.getEventsByType(CPUEventType.INTERRUPT_DEDUPLICATED)
+    const registered = this.getEventsByType(CPUEventType.INTERRUPT_REGISTERED)
+
+    let totalSpurious = 0
+    const byInterruptType: Record<
+      string,
+      { count: number; spurious: number; matchedISRs: string[] }
+    > = {}
+
+    for (const event of dispatched) {
+      const { interruptType, matchedISRs, spurious } = event.payload
+      if (!byInterruptType[interruptType]) {
+        byInterruptType[interruptType] = { count: 0, spurious: 0, matchedISRs: [] }
+      }
+      const entry = byInterruptType[interruptType]
+      entry.count++
+      if (spurious) {
+        entry.spurious++
+        totalSpurious++
+      }
+      for (const name of matchedISRs as string[]) {
+        if (!entry.matchedISRs.includes(name)) entry.matchedISRs.push(name)
+      }
+    }
+
+    const dedupByChannel = { correlationId: 0, resourceId: 0 }
+    for (const event of deduplicated) {
+      const channel = event.payload.channel as 'correlationId' | 'resourceId'
+      dedupByChannel[channel]++
+    }
+
+    // 同名 ISR 取最后一次注册（同名替换语义）
+    const isrMap = new Map<string, { eventPatterns: string[]; instructionPatterns: string[] }>()
+    for (const event of registered) {
+      isrMap.set(event.payload.isrName, {
+        eventPatterns: event.payload.eventPatterns,
+        instructionPatterns: event.payload.instructionPatterns,
+      })
+    }
+
+    return {
+      totalDispatched: dispatched.length,
+      totalSpurious,
+      totalDeduplicated: deduplicated.length,
+      dedupByChannel,
+      byInterruptType,
+      registeredISRs: Array.from(isrMap.entries()).map(([name, patterns]) => ({
+        name,
+        ...patterns,
+      })),
+    }
+  }
+
+  /**
    * 分析：流水线吞吐量
+   *
+   * avgPipelineUtilization：时间窗口内"至少有一条指令在流水线上"的时长占比。
+   * 取所有终态事件（committed/failed/cancelled）payload 里的 timestamps，
+   * 把各指令的 [IF, WB] 区间裁剪到窗口内后做区间合并，busy / window。
    */
   analyzeThroughput(timeWindowMs: number = 60000): {
     instructionsPerSecond: number
@@ -344,12 +429,47 @@ export class CPULogger {
     const startTime = now - timeWindowMs
 
     const recentEvents = this.getEventsByTimeRange(startTime, now)
-    const instructionIds = new Set(recentEvents.map((e) => e.instructionId))
+    const instructionIds = new Set(
+      recentEvents.map((e) => e.instructionId).filter((id) => !!id)
+    )
+
+    // 收集窗口内的忙碌区间
+    const intervals: Array<[number, number]> = []
+    const terminalTypes = [
+      CPUEventType.INSTRUCTION_COMMITTED,
+      CPUEventType.INSTRUCTION_FAILED,
+      CPUEventType.INSTRUCTION_CANCELLED,
+    ]
+    for (const eventType of terminalTypes) {
+      for (const event of this.getEventsByType(eventType)) {
+        const timestamps = event.payload?.timestamps
+        if (!timestamps?.IF || !timestamps?.WB) continue
+        const start = Math.max(timestamps.IF, startTime)
+        const end = Math.min(timestamps.WB, now)
+        if (end > start) intervals.push([start, end])
+      }
+    }
+
+    // 区间合并
+    intervals.sort((a, b) => a[0] - b[0])
+    let busyMs = 0
+    let currentStart = -1
+    let currentEnd = -1
+    for (const [start, end] of intervals) {
+      if (start > currentEnd) {
+        if (currentEnd > currentStart) busyMs += currentEnd - currentStart
+        currentStart = start
+        currentEnd = end
+      } else if (end > currentEnd) {
+        currentEnd = end
+      }
+    }
+    if (currentEnd > currentStart) busyMs += currentEnd - currentStart
 
     return {
       instructionsPerSecond: (instructionIds.size / timeWindowMs) * 1000,
       eventsPerSecond: (recentEvents.length / timeWindowMs) * 1000,
-      avgPipelineUtilization: 0, // TODO: 计算流水线利用率
+      avgPipelineUtilization: Math.min(1, busyMs / timeWindowMs),
     }
   }
 

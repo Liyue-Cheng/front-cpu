@@ -4,44 +4,37 @@
 
 import type { QueuedInstruction } from '../types'
 import { InstructionStatus } from '../types'
-import { getISA } from '../isa'
-import type { ResourceAccessMode, SchedulingStrategy } from '../isa/types'
-import { resourceStrategyRegistry } from '../scheduling/ResourceStrategyRegistry'
+import type { SchedulingStrategy } from '../isa/types'
 import { cancelInstruction } from '../utils/InstructionCancellation'
+import { resolveResourceAccesses, type NormalizedResourceAccess } from '../utils/resources'
+import { PipelineDeps } from '../deps'
 
 export class SchedulerStage {
   private pendingQueue: QueuedInstruction[] = []
   private activeInstructions: Map<string, QueuedInstruction> = new Map()
-  // 资源 -> 调度策略映射
-  private resourceStrategies: Map<string, SchedulingStrategy> = new Map()
   // 资源 -> 读写锁状态
   private resourceLocks: Map<string, ResourceLockState> = new Map()
   private maxConcurrency: number
 
-  constructor(maxConcurrency: number = 10) {
+  constructor(
+    maxConcurrency: number = 10,
+    private readonly deps: PipelineDeps = new PipelineDeps()
+  ) {
     this.maxConcurrency = maxConcurrency
   }
 
   /**
-   * 调度循环（tick）
+   * 调度循环（tick）——单遍扫描 O(n)
+   *
+   * 同一 tick 的同步路径内锁只增不减（释放只发生在指令清理流程，不在 tick 栈上），
+   * 被拒指令不可能因后续发射而变得可发射，所以无需重扫。
+   * 遍历快照副本：issue() 会从 pendingQueue 中 splice，原地遍历会跳项。
    */
   tick(): void {
-    // 🔥 边检查边发射，避免批量检查导致的竞态条件
-    // 每发射一个指令，资源状态立即更新，下一个指令检查时会看到最新状态
-
-    let issued = true
-    while (issued) {
-      issued = false
-
-      for (const instruction of this.pendingQueue) {
-        if (this.canIssue(instruction)) {
-          this.issue(instruction)
-          issued = true
-          break // 跳出for循环，重新检查pending队列
-        }
+    for (const instruction of [...this.pendingQueue]) {
+      if (this.canIssue(instruction)) {
+        this.issue(instruction)
       }
-
-      // 如果这轮没有发射任何指令，说明所有指令都被阻塞了，退出
     }
   }
 
@@ -50,6 +43,18 @@ export class SchedulerStage {
    */
   addInstruction(instruction: QueuedInstruction): void {
     this.pendingQueue.push(instruction)
+  }
+
+  /**
+   * 剔除并返回 pending 队列中已被取消的指令（由 Pipeline 直接结算，
+   * 不必等它们被发射后再走取消快路径——否则资源被占或流水线停止时 promise 永久悬挂）
+   */
+  drainCancelledPending(): QueuedInstruction[] {
+    const cancelled = this.pendingQueue.filter((instruction) => instruction.cancelled)
+    if (cancelled.length > 0) {
+      this.pendingQueue = this.pendingQueue.filter((instruction) => !instruction.cancelled)
+    }
+    return cancelled
   }
 
   /**
@@ -73,24 +78,34 @@ export class SchedulerStage {
    * 获取指令的调度策略
    */
   private getInstructionStrategy(instruction: QueuedInstruction): SchedulingStrategy {
-    const ISA = getISA()
-    const isa = ISA[instruction.type]
+    const isa = this.deps.getISA()[instruction.type]
     const instructionStrategy = isa?.meta.schedulingStrategy
     const resourceAccesses = this.getResourceAccesses(instruction)
-    
+
     // 如果有多个资源，使用第一个资源的策略
     const primaryResourceId = resourceAccesses[0]?.id
     if (!primaryResourceId) {
       return 'serial' // 默认
     }
 
-    return resourceStrategyRegistry.getStrategy(primaryResourceId, instructionStrategy)
+    return this.deps.strategyRegistry.getStrategy(primaryResourceId, instructionStrategy)
   }
 
   /**
    * 发射指令
    */
   private issue(instruction: QueuedInstruction): void {
+    const resourceAccesses = this.getResourceAccesses(instruction)
+
+    // latest 策略：发射前取消同资源的旧 active 指令。
+    // 取消是"发射"这个动作的副作用，不放在冲突检查里——检查必须保持纯函数
+    // （否则 canIssue 在并发满时短路会让取消行为路径依赖）。
+    if (this.getInstructionStrategy(instruction) === 'latest') {
+      for (const resourceAccess of resourceAccesses) {
+        this.cancelOldInstructions(resourceAccess.id, instruction.id)
+      }
+    }
+
     // 从pending队列移除
     const index = this.pendingQueue.indexOf(instruction)
     if (index !== -1) {
@@ -104,14 +119,7 @@ export class SchedulerStage {
     // 加入active列表
     this.activeInstructions.set(instruction.id, instruction)
 
-    // 记录资源的活跃指令
-    const resourceAccesses = this.getResourceAccesses(instruction)
-    const strategy = this.getInstructionStrategy(instruction)
-    
     for (const resourceAccess of resourceAccesses) {
-      // 记录策略
-      this.resourceStrategies.set(resourceAccess.id, strategy)
-      
       // 记录读写锁
       const lockState = this.getOrCreateResourceLock(resourceAccess.id)
       if (resourceAccess.mode === 'read') {
@@ -139,10 +147,7 @@ export class SchedulerStage {
         continue
       }
 
-      // latest: 不冲突，但会取消旧指令（保留最新）
-      if (strategy === 'latest' && hasActive) {
-        this.cancelOldInstructions(resourceAccess.id, instruction.id)
-      }
+      // latest: 永不冲突；取消旧指令的副作用在 issue() 里执行（检查保持纯函数）
 
       // serial: 如果有活跃指令，则冲突（串行执行）
       if (strategy === 'serial' && hasActive) {
@@ -192,39 +197,10 @@ export class SchedulerStage {
   }
 
   /**
-   * 从payload中提取资源访问列表（读/写）
+   * 获取指令的资源访问列表（读/写）——走指令级缓存，全生命周期只解析一次
    */
   private getResourceAccesses(instruction: QueuedInstruction): NormalizedResourceAccess[] {
-    const ISA = getISA()
-    const isa = ISA[instruction.type]
-    if (!isa) {
-      return []
-    }
-
-    const rawAccesses = isa.meta.resourceIdentifier(instruction.payload)
-    const merged = new Map<string, ResourceAccessMode>()
-
-    for (const rawAccess of rawAccesses) {
-      const normalized =
-        typeof rawAccess === 'string'
-          ? { id: rawAccess, mode: 'write' as ResourceAccessMode }
-          : {
-              id: rawAccess.id,
-              mode: (rawAccess.mode ?? 'write') as ResourceAccessMode,
-            }
-
-      const existing = merged.get(normalized.id)
-      if (!existing) {
-        merged.set(normalized.id, normalized.mode)
-        continue
-      }
-
-      if (existing === 'read' && normalized.mode === 'write') {
-        merged.set(normalized.id, 'write')
-      }
-    }
-
-    return Array.from(merged, ([id, mode]) => ({ id, mode }))
+    return resolveResourceAccesses(instruction, this.deps.getISA()[instruction.type])
   }
 
   /**
@@ -263,10 +239,9 @@ export class SchedulerStage {
         lockState.writers.delete(instructionId)
         }
         
-        // 如果该资源没有活跃指令了，清理记录
+      // 如果该资源没有活跃指令了，清理记录
       if (lockState.readers.size === 0 && lockState.writers.size === 0) {
         this.resourceLocks.delete(resourceAccess.id)
-        this.resourceStrategies.delete(resourceAccess.id)
       }
     }
 
@@ -315,7 +290,6 @@ export class SchedulerStage {
   clear(): void {
     this.pendingQueue = []
     this.activeInstructions.clear()
-    this.resourceStrategies.clear()
     this.resourceLocks.clear()
   }
 }
@@ -323,9 +297,4 @@ export class SchedulerStage {
 interface ResourceLockState {
   readers: Set<string>
   writers: Set<string>
-}
-
-interface NormalizedResourceAccess {
-  id: string
-  mode: ResourceAccessMode
 }

@@ -8,27 +8,25 @@
 
 import type { QueuedInstruction } from '../types'
 import { InstructionStatus } from '../types'
-import { getISA } from '../isa'
-import { cpuEventCollector, cpuConsole } from '../logging/runtime'
+import { PipelineDeps } from '../deps'
 
 export class WriteBackStage {
+  constructor(private readonly deps: PipelineDeps = new PipelineDeps()) {}
+
   /**
    * 回滚乐观更新
    */
   private rollbackOptimisticUpdate(instruction: QueuedInstruction): void {
-    const ISA = getISA()
-    const definition = ISA[instruction.type]
+    const definition = this.deps.getISA()[instruction.type]
 
     if (instruction.optimisticSnapshot && definition?.optimistic?.rollback) {
-      // 记录回滚操作
-      if (!instruction.writeBackExecution) {
-        instruction.writeBackExecution = { hasCommit: false, rollbackExecuted: true }
-      }
-      instruction.writeBackExecution.rollbackExecuted = true
-      instruction.writeBackExecution.rollbackSnapshot = instruction.optimisticSnapshot
+      // 记录回滚操作（writeBackExecution 由 writeBack 入口统一初始化，此处必已存在）
+      const wbExecution = instruction.writeBackExecution!
+      wbExecution.rollbackExecuted = true
+      wbExecution.rollbackSnapshot = instruction.optimisticSnapshot
 
       // 🎯 记录乐观更新回滚事件
-      cpuEventCollector.onOptimisticRolledBack(
+      this.deps.collector.onOptimisticRolledBack(
         instruction.id,
         instruction.type,
         instruction.context.correlationId,
@@ -36,12 +34,12 @@ export class WriteBackStage {
         '指令执行失败',
         instruction.error
       )
-      cpuConsole.onOptimisticRolledBack(instruction, '指令执行失败')
+      this.deps.console.onOptimisticRolledBack(instruction, '指令执行失败')
 
       try {
         definition.optimistic.rollback(instruction.optimisticSnapshot)
       } catch (rollbackError) {
-        instruction.writeBackExecution.rollbackError =
+        wbExecution.rollbackError =
           rollbackError instanceof Error ? rollbackError : new Error(String(rollbackError))
         console.error('❌ [CPU] 乐观更新回滚失败:', {
           instructionId: instruction.id,
@@ -59,8 +57,7 @@ export class WriteBackStage {
     // 标记WB阶段
     instruction.timestamps.WB = Date.now()
 
-    const ISA = getISA()
-    const definition = ISA[instruction.type]
+    const definition = this.deps.getISA()[instruction.type]
 
     // 初始化WB执行记录
     instruction.writeBackExecution = {

@@ -13,6 +13,7 @@ export const PipelineStage = {
   EX: 'EX', // Execute
   RES: 'RES', // Response
   WB: 'WB', // Write Back
+  INT: 'INT', // Interrupt（中断系统事件，不属于指令五阶段）
 } as const
 
 export type PipelineStage = (typeof PipelineStage)[keyof typeof PipelineStage]
@@ -33,6 +34,11 @@ export const InstructionStatus = {
 export type InstructionStatus = (typeof InstructionStatus)[keyof typeof InstructionStatus]
 
 /**
+ * 指令来源
+ */
+export type InstructionSource = 'user' | 'system' | 'test'
+
+/**
  * 指令执行上下文
  */
 export interface InstructionContext {
@@ -43,7 +49,7 @@ export interface InstructionContext {
   /** 时间戳 */
   timestamp: number
   /** 来源 */
-  source: 'user' | 'system' | 'test'
+  source: InstructionSource
   /** 重试次数 */
   retryCount: number
   /** 调用源（哪个文件哪一行发起的指令） */
@@ -128,4 +134,10 @@ export interface QueuedInstruction<TPayload = any> {
   abortController?: AbortController
   /** 指令标签 */
   tags?: string[]
+  /**
+   * @internal 归一化资源访问缓存。resourceIdentifier 全生命周期只调用一次，
+   * 由 utils/resources.resolveResourceAccesses 填充；调度、释放、完成通知共用，
+   * 保证登记与释放的资源集一致（非纯提取函数也不会导致锁泄漏）。
+   */
+  resolvedResources?: Array<{ id: string; mode: 'read' | 'write' }>
 }

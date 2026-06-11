@@ -1,27 +1,22 @@
 /**
  * IF阶段：Instruction Fetch（指令获取）
  *
- * 解耦版：使用依赖注入的CorrelationId生成器
+ * 解耦版：CorrelationId 生成器经 PipelineDeps 解析（实例优先、全局兜底）
  */
 
-import type { QueuedInstruction } from '../types'
+import type { InstructionSource, QueuedInstruction } from '../types'
 import { InstructionStatus } from '../types'
 import type { CallSource } from '../logging/types'
-import type { ICorrelationIdGenerator } from '../interfaces'
+import { PipelineDeps } from '../deps'
 
-// 全局生成器（通过setCorrelationIdGenerator注入）
-let correlationIdGenerator: ICorrelationIdGenerator | null = null
-
-/**
- * 设置CorrelationId生成器（必须在使用前调用）
- */
-export function setCorrelationIdGenerator(generator: ICorrelationIdGenerator): void {
-  correlationIdGenerator = generator
-}
+// 兼容导出：全局设置入口移到 globals.ts，原导入路径继续可用
+export { setCorrelationIdGenerator } from '../globals'
 
 export class InstructionFetchStage {
   private buffer: QueuedInstruction[] = []
   private idCounter = 0
+
+  constructor(private readonly deps: PipelineDeps = new PipelineDeps()) {}
 
   /**
    * 获取指令（从组件发射的指令）
@@ -29,10 +24,11 @@ export class InstructionFetchStage {
   fetchInstruction<TPayload>(
     type: string,
     payload: TPayload,
-    source: 'user' | 'system' | 'test' = 'user',
+    source: InstructionSource = 'user',
     callSource?: CallSource,
     tags?: string[]
   ): QueuedInstruction<TPayload> {
+    const correlationIdGenerator = this.deps.correlationIdGenerator
     if (!correlationIdGenerator) {
       throw new Error('CorrelationIdGenerator未初始化，请先调用setCorrelationIdGenerator()')
     }
@@ -60,9 +56,8 @@ export class InstructionFetchStage {
       tags: tags || [],
     }
 
-    // 放入缓冲区
-    this.enqueue(instruction)
-
+    // 注意：不再放入 buffer。指令由 dispatch 直接送入 SCH，buffer 从无消费方，
+    // 入队只会让指令永久驻留（内存泄漏）。buffer API 保留为兼容壳，恒为空。
     return instruction
   }
 
